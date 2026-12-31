@@ -23,14 +23,22 @@ cask "zenshi-desktop-local" do
   end
 
   app "Zenshi.app"
+  local_notice_script = self.cask.tap.path.join("scripts/local-notice.py")
+  install_mode_marker = staged_path.join(".zenshi-install-mode")
+  installed_app = self.cask.config.appdir.join("Zenshi.app")
+  postflight_steps do
+    run "/usr/bin/python3",
+        args: [local_notice_script, install_mode_marker, installed_app],
+        print_stdout: true,
+        must_succeed: true
+  end
 
   caveats do
     <<~EOS
-      Personal opt-in build: the upstream app is patched and ad-hoc signed locally.
+      Personal opt-in build. The installation result is printed after installation.
       Refresh this tap's local Cask before upgrading:
         /usr/bin/python3 "$(brew --repository #{self.cask.tap.name})/scripts/update.sh" --desktop-local
         HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_FROM_API=1 brew upgrade --cask zenshi-desktop-local
-      In-app automatic updates are disabled. This does not grant macOS trust or bypass Gatekeeper.
     EOS
   end
 end

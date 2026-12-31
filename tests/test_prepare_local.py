@@ -60,12 +60,17 @@ class PrepareLocalTests(unittest.TestCase):
 
     def test_patch_failure_stops_before_signing(self):
         module = load_script()
-        with patch.object(module.subprocess, "run", side_effect=subprocess.CalledProcessError(1, "patch")) as run:
+        def run(command, **kwargs):
+            if "--test-requirement" in command:
+                return subprocess.CompletedProcess(command, 1)
+            raise subprocess.CalledProcessError(1, command)
+
+        with patch.object(module.subprocess, "run", side_effect=run) as mocked:
             with self.assertRaises(subprocess.CalledProcessError):
                 module.prepare(self.app, "0.1.24")
-            self.assertEqual(run.call_count, 1)
-            self.assertEqual(run.call_args.args[0][0], "/usr/bin/python3")
-            self.assertEqual(Path(run.call_args.args[0][1]).name, "patch-updater.py")
+            self.assertEqual(mocked.call_count, 2)
+            self.assertEqual(mocked.call_args.args[0][0], "/usr/bin/python3")
+            self.assertEqual(Path(mocked.call_args.args[0][1]).name, "patch-updater.py")
 
     def test_preserves_valid_inner_code_and_signs_invalid_inside_out(self):
         module = load_script()
@@ -80,6 +85,10 @@ class PrepareLocalTests(unittest.TestCase):
 
         def run(command, **kwargs):
             calls.append(command)
+            if "--test-requirement" in command:
+                return subprocess.CompletedProcess(command, 1)
+            if "patch-updater.py" in command:
+                return subprocess.CompletedProcess(command, 0)
             valid_targets = {str(valid), str(framework)}
             code = 0 if "--verify" not in command or "--deep" in command or command[-1] in valid_targets else 1
             return subprocess.CompletedProcess(command, code)
@@ -100,13 +109,117 @@ class PrepareLocalTests(unittest.TestCase):
         module = load_script()
 
         def run(command, **kwargs):
+            if "--test-requirement" in command:
+                return subprocess.CompletedProcess(command, 1)
             (self.contents / "escape").symlink_to(self.app.parent)
             return subprocess.CompletedProcess(command, 0)
 
         with patch.object(module.subprocess, "run", side_effect=run) as mocked:
             with self.assertRaises(ValueError):
                 module.prepare(self.app, "0.1.24")
-            self.assertEqual(mocked.call_count, 1)
+            self.assertEqual(mocked.call_count, 2)
+    def test_valid_developer_id_app_is_preserved_and_marked_upstream(self):
+        module = load_script()
+        calls = []
+
+        def run(command, **kwargs):
+            calls.append(command)
+            return subprocess.CompletedProcess(command, 0)
+
+        with patch.object(module.subprocess, "run", side_effect=run):
+            mode = module.prepare(self.app, "0.1.24")
+        self.assertEqual(mode, "upstream")
+        self.assertEqual((self.app.parent / ".zenshi-install-mode").read_text(), "upstream\n")
+        self.assertTrue(any("--test-requirement" in arg for arg in calls[0]))
+        self.assertFalse(any("patch-updater.py" in arg for command in calls for arg in command))
+        self.assertFalse(any("--sign" in command for command in calls))
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires macOS codesign")
+    def test_real_requirement_syntax_distinguishes_developer_id_from_apple(self):
+        module = load_script()
+        commands = []
+
+        def run(command, **kwargs):
+            commands.append(command)
+            return subprocess.CompletedProcess(command, 3 if "--test-requirement" in command else 42)
+
+        with patch.object(module.subprocess, "run", side_effect=run):
+            module.prepare(self.app, "0.1.24")
+        command = commands[0]
+        requirement = command[command.index("--test-requirement") + 1]
+        self.assertTrue(requirement.startswith("="))
+        self.assertIn("certificate leaf[field.1.2.840.113635.100.6.1.13] exists", requirement)
+        self.assertIn("certificate 1[field.1.2.840.113635.100.6.2.6] exists", requirement)
+        dev_id = subprocess.run(command[:-1] + ["/usr/bin/ditto"], check=False, capture_output=True)
+        apple = subprocess.run(
+            [module.CODESIGN, "--verify", "--deep", "--strict", "--test-requirement", "=anchor apple", "/usr/bin/ditto"],
+            check=False, capture_output=True,
+        )
+        self.assertEqual(dev_id.returncode, 3, dev_id.stderr.decode("utf-8", "replace"))
+        self.assertEqual(apple.returncode, 0, apple.stderr.decode("utf-8", "replace"))
+
+    def test_codesign_command_error_is_not_treated_as_unsigned(self):
+        module = load_script()
+        calls = []
+
+        def run(command, **kwargs):
+            calls.append(command)
+            return subprocess.CompletedProcess(command, 2)
+
+        with patch.object(module.subprocess, "run", side_effect=run):
+            with self.assertRaises(subprocess.CalledProcessError):
+                module.prepare(self.app, "0.1.24")
+        self.assertEqual(len(calls), 1)
+        self.assertIn("--test-requirement", calls[0])
+
+    def test_patch_42_marks_manual_without_signing_or_mutating_app(self):
+        module = load_script()
+        original = (self.contents / "MacOS" / "Zenshi").read_bytes()
+        calls = []
+
+        def run(command, **kwargs):
+            if "--test-requirement" in command:
+                return subprocess.CompletedProcess(command, 1)
+            if any("patch-updater.py" in arg for arg in command):
+                return subprocess.CompletedProcess(command, 42)
+            return subprocess.CompletedProcess(command, 1)
+
+        with patch.object(module.subprocess, "run", side_effect=run):
+            mode = module.prepare(self.app, "0.1.24")
+        self.assertEqual(mode, "manual")
+        self.assertEqual((self.app.parent / ".zenshi-install-mode").read_text(), "manual\n")
+        self.assertEqual((self.contents / "MacOS" / "Zenshi").read_bytes(), original)
+        self.assertFalse(any("--sign" in command for command in calls))
+
+    def test_patch_success_auto_signs_and_marks_patched(self):
+        module = load_script()
+        calls = []
+
+        def run(command, **kwargs):
+            calls.append(command)
+            if "patch-updater.py" in command:
+                return subprocess.CompletedProcess(command, 0)
+            if "--verify" in command and "--test-requirement" in command:
+                return subprocess.CompletedProcess(command, 1)
+            return subprocess.CompletedProcess(command, 0)
+
+        with patch.object(module.subprocess, "run", side_effect=run):
+            mode = module.prepare(self.app, "0.1.24")
+        self.assertEqual(mode, "patched")
+        self.assertEqual((self.app.parent / ".zenshi-install-mode").read_text(), "patched\n")
+        self.assertTrue(any("--sign" in command for command in calls))
+        self.assertEqual(calls[-1], [module.CODESIGN, "--verify", "--deep", "--strict", str(self.app)])
+
+    def test_patch_error_and_marker_symlink_are_hard_failures(self):
+        module = load_script()
+        with patch.object(module.subprocess, "run", return_value=subprocess.CompletedProcess([], 1)):
+            with self.assertRaises(subprocess.CalledProcessError):
+                module.prepare(self.app, "0.1.24")
+        marker = self.app.parent / ".zenshi-install-mode"
+        marker.symlink_to(self.app)
+        with patch.object(module.subprocess, "run", return_value=subprocess.CompletedProcess([], 42)):
+            with self.assertRaises(ValueError):
+                module.prepare(self.app, "0.1.24")
 
     def test_sign_failure_stops_before_final_verification(self):
         module = load_script()
@@ -121,7 +234,7 @@ class PrepareLocalTests(unittest.TestCase):
         with patch.object(module.subprocess, "run", side_effect=run):
             with self.assertRaises(subprocess.CalledProcessError):
                 module.prepare(self.app, "0.1.24")
-        self.assertFalse(any("--deep" in command for command in calls))
+        self.assertFalse(any("--deep" in command and "--test-requirement" not in command for command in calls))
 
     @unittest.skipUnless(sys.platform == "darwin", "requires macOS codesign")
     def test_real_codesign_with_stub_patch_preserves_signed_inner_binary(self):

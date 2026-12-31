@@ -1,6 +1,7 @@
 import hashlib
 import io
 import plistlib
+import shlex
 from pathlib import Path
 from unittest import mock
 import runpy
@@ -79,6 +80,42 @@ class LocalCaskTests(unittest.TestCase):
         self.assertIn('staged_path.join("Zenshi.app")', cask)
         self.assertIn('must_succeed: true', cask)
         self.assertIn('brew upgrade --cask zenshi-desktop-local', cask)
+        self.assertNotIn('In-app automatic updates are disabled', cask)
+    def test_postflight_notice_is_always_printed_and_uses_installed_app_path(self):
+        script = (ROOT / 'scripts/local-notice.py').resolve()
+        staged = self.root / 'stage'
+        staged.mkdir()
+        app = self.root / 'Applications with space' / 'Zenshi.app'
+        cask = (ROOT / 'Casks/zenshi-desktop-local.rb').read_text()
+        self.assertIn('postflight_steps do', cask)
+        self.assertIn('print_stdout: true', cask)
+        for mode in ('upstream', 'patched', 'manual'):
+            (staged / '.zenshi-install-mode').write_text(mode + '\n')
+            result = subprocess.run(['/usr/bin/python3', str(script), str(staged / '.zenshi-install-mode'), str(app)],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            if mode == 'manual':
+                self.assertIn('补丁未生效', result.stdout)
+                self.assertIn('未自动临时签名', result.stdout)
+                self.assertIn('是否签名由你决定', result.stdout)
+                self.assertIn('退出应用', result.stdout)
+                self.assertIn('应用内升级后', result.stdout)
+                self.assertIn('/usr/bin/codesign --force --deep --sign - --preserve-metadata=entitlements', result.stdout)
+                self.assertIn('/usr/bin/codesign --verify --deep --strict', result.stdout)
+                self.assertNotIn('sudo ', result.stdout)
+                self.assertNotIn('xattr', result.stdout)
+                commands = [shlex.split(line) for line in result.stdout.splitlines()
+                            if line.startswith('/usr/bin/codesign ')]
+                self.assertEqual(commands[0][-1], str(app))
+                self.assertEqual(commands[1][-1], str(app))
+            else:
+                self.assertNotIn('/usr/bin/codesign --force', result.stdout)
+                self.assertNotIn('补丁未生效', result.stdout)
+                if mode == 'patched':
+                    self.assertIn('Homebrew 更新', result.stdout)
+                else:
+                    self.assertNotIn('Homebrew 更新', result.stdout)
+
 
     def test_local_zip_fetch_uses_900_second_timeout(self):
         script = runpy.run_path(str(ROOT / 'scripts/update.sh'))

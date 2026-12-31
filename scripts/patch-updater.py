@@ -16,11 +16,14 @@ COMMAND = '/usr/bin/python3 "$(brew --repository ' + TAP + ')/scripts/update.sh"
 MESSAGE = '请先刷新本地 Cask，再通过 Homebrew 更新：' + COMMAND
 ID = r'[A-Za-z_$][A-Za-z0-9_$]*'
 
+class UpdaterIncompatible(ValueError):
+    """The verified updater bundle is a known, unsupported layout."""
+
 
 def substitute(source, pattern, replacement):
     matches = list(re.finditer(pattern, source))
     if len(matches) != 1:
-        raise ValueError('Unexpected updater structure or match count: ' + pattern[:70])
+        raise UpdaterIncompatible('Unexpected updater structure or match count: ' + pattern[:70])
     match = matches[0]
     return source[:match.start()] + replacement(match) + source[match.end():]
 
@@ -47,7 +50,7 @@ def patch_notification(source):
     helper_pattern = r'async function (?P<copy>' + ID + r')\((?P<arg>' + ID + r')\)\{if\(typeof window<"u"\)\{const (?P<bridge>' + ID + r')=window\.zenshiBridge;if\((?P=bridge)&&typeof (?P=bridge)\.invoke=="function"\)try\{return await (?P=bridge)\.invoke\("clipboard\.writeText"'
     helpers = list(re.finditer(helper_pattern, source))
     if len(helpers) != 1:
-        raise ValueError('Expected one existing clipboard helper')
+        raise UpdaterIncompatible('Expected one existing clipboard helper')
     click = r'(?P<click>' + ID + r')=\(\)=>\{if\(!' + re.escape(variables['down']) + r'\)\{if\(' + re.escape(variables['ready']) + r'\)\{if\(' + ID + r'\.length>0\)\{' + ID + r'\(!0\);return\}' + ID + r'\?\.\(\);return\}' + ID + r'\?\.\(\)\}\}'
     source = substitute(source, click, lambda m: m['click'] + '=()=>{void ' + helpers[0]['copy'] + '(' + json.dumps(COMMAND) + ')}')
     tooltip = re.escape(variables['ready']) + r'\?' + re.escape(variables['lang']) + r'\?"已就绪，点击重启更新":"Ready — click to restart & update":' + re.escape(variables['label'])
@@ -57,19 +60,30 @@ def patch_notification(source):
 
 def patch_settings_buttons(source):
     command = json.dumps(COMMAND)
+    replacement = 'onClick:()=>{void navigator.clipboard?.writeText(' + command + ')}'
+    action_count = 0
     for invoke in ('"updater.download"', '"updater.install"'):
         positions = [m.start() for m in re.finditer(re.escape(invoke), source)]
         if len(positions) not in (1, 2):
-            raise ValueError('Unexpected SettingsView update action count: ' + invoke)
+            raise UpdaterIncompatible('Unexpected SettingsView update action count: ' + invoke)
+        action_count += len(positions)
         replacements = []
         for position in positions:
             start = source.rfind('onClick:', 0, position)
             previous = source.rfind(',className:', 0, position)
-            if start < 0 or start < previous:
-                raise ValueError('Missing settings update click handler')
-            replacements.append((start, source.index(',className:', position)))
+            end = source.find(',className:', position)
+            next_button = source.find('onClick:', position + 1)
+            next_children = source.find('children:', position)
+            if (start < 0 or start < previous or end < 0
+                    or 0 <= next_button < end or 0 <= next_children < end):
+                raise UpdaterIncompatible('Missing settings update click handler')
+            if replacements and start < replacements[-1][1]:
+                raise UpdaterIncompatible('Overlapping settings update click handlers')
+            replacements.append((start, end))
         for start, end in reversed(replacements):
-            source = source[:start] + 'onClick:()=>{void navigator.clipboard?.writeText(' + command + ')}' + source[end:]
+            source = source[:start] + replacement + source[end:]
+    if source.count(replacement) != action_count:
+        raise UpdaterIncompatible('Settings update copy action count mismatch')
     lang = re.search(r'children:(?P<lang>' + ID + r')\?`下载 v', source)
     if lang:
         source = re.sub(r'children:\{?' + re.escape(lang['lang']) + r'\?`下载 v\$\{' + ID + r'\}`:`Download v\$\{' + ID + r'\}`', 'children:' + lang['lang'] + '?"复制升级命令":"Copy upgrade command"', source)
@@ -77,9 +91,11 @@ def patch_settings_buttons(source):
         source = source.replace('children:s("settings.download")', 'children:s("settings.checkUpdates").includes("检查")?"复制升级命令":"Copy upgrade command"')
         source = source.replace('children:s("settings.installAndRestart")', 'children:s("settings.checkUpdates").includes("检查")?"复制升级命令":"Copy upgrade command"')
     if 'updater.download' in source or 'updater.install' in source:
-        raise ValueError('SettingsView still exposes an updater download/install action')
+        raise UpdaterIncompatible('SettingsView still exposes an updater download/install action')
     if 'settings.download' in source or 'settings.installAndRestart' in source:
-        raise ValueError('SettingsView still advertises download or install')
+        raise UpdaterIncompatible('SettingsView still advertises download or install')
+    if source.count('复制升级命令') != action_count:
+        raise UpdaterIncompatible('Settings update copy label count mismatch')
     return source
 
 def patch_app_update_callbacks(source):
@@ -87,7 +103,7 @@ def patch_app_update_callbacks(source):
     pattern = r'onDownloadUpdate:\(\)=>\{.*?\},onInstallUpdate:\(\)=>\{.*?\}\}\),e\.jsxs'
     source = substitute(source, pattern, lambda m: 'onDownloadUpdate:()=>{void navigator.clipboard?.writeText(' + command + ')},onInstallUpdate:()=>{void navigator.clipboard?.writeText(' + command + ')}}),e.jsxs')
     if 'updater.download' in source or 'updater.install' in source:
-        raise ValueError('Main renderer still exposes updater download/install')
+        raise UpdaterIncompatible('Main renderer still exposes updater download/install')
     return source
 
 
@@ -103,11 +119,11 @@ def integrity(data, block_size=4194304):
 def patch_main(source):
     for anchor in ('async downloadUpdate(){', 'async applyUpdateAndRestart(){', '}rollbackRuntime('):
         if source.count(anchor) != 1:
-            raise ValueError('Unexpected updater method count: ' + anchor)
+            raise UpdaterIncompatible('Unexpected updater method count: ' + anchor)
     start = source.index('async downloadUpdate(){')
     end = source.index('}rollbackRuntime(', start) + 1
     if not start < source.index('async applyUpdateAndRestart(){') < end:
-        raise ValueError('Unexpected updater method order')
+        raise UpdaterIncompatible('Unexpected updater method order')
     message = json.dumps(MESSAGE, ensure_ascii=False)
     replacement = ('async downloadUpdate(){return this.setState({status:this.state.availableRelease?"available":"idle",'
                    'downloadedPath:void 0,downloadProgressPct:0,lastError:void 0})}'
@@ -168,13 +184,13 @@ def patch_app(app):
     header, files = read_archive(raw)
     main = 'out/main/index.js'
     if main not in files:
-        raise ValueError('Missing bundled updater')
+        raise UpdaterIncompatible('Missing bundled updater')
     changed = {main}
     files[main] = patch_main(files[main].decode()).encode()
     for pattern, patcher in ((r'out/renderer/assets/SettingsView-[A-Za-z0-9_-]+\.js', lambda text: patch_settings_buttons(patch_settings(text))), (r'out/renderer/assets/chat-canvas-[A-Za-z0-9_-]+\.js', patch_notification), (r'out/renderer/assets/index-[A-Za-z0-9_-]+\.js', patch_app_update_callbacks)):
         names = [name for name in files if re.fullmatch(pattern, name)]
         if len(names) != 1:
-            raise ValueError('Expected one renderer chunk: ' + pattern)
+            raise UpdaterIncompatible('Expected one renderer chunk: ' + pattern)
         name = names[0]
         files[name] = patcher(files[name].decode()).encode()
         changed.add(name)
@@ -211,5 +227,7 @@ if __name__ == '__main__':
         if len(sys.argv) != 2:
             raise ValueError('Usage: patch-updater.py <Zenshi.app>')
         patch_app(Path(sys.argv[1]))
+    except UpdaterIncompatible:
+        sys.exit(42)
     except Exception as error:
         sys.exit('Local updater patch failed: ' + str(error))

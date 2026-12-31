@@ -67,8 +67,23 @@ assert(text.includes('brew --repository local/zenshi-personal'));
                 m.patch_main(source)
         with self.assertRaises(ValueError):
             m.patch_notification('unknown bundle')
+
         with self.assertRaises(ValueError):
             m.read_archive(b'not an archive')
+
+    def test_settings_button_boundary_mismatch_rejected(self):
+        m = load()
+        source = ('onClick:()=>a,children:"updater.download",onClick:()=>b,className:"x",'
+                  'onClick:()=>c,children:"updater.install",className:"y"')
+        with self.assertRaises(ValueError):
+            m.patch_settings_buttons(source)
+
+    def test_settings_button_missing_copy_label_rejected(self):
+        m = load()
+        source = ('onClick:()=>a,children:"updater.download",className:"x",'
+                  'onClick:()=>b,children:"updater.install",className:"y"')
+        with self.assertRaises(ValueError):
+            m.patch_settings_buttons(source)
 
     @unittest.skipUnless(os.environ.get('ZENSHI_UPDATER_TEST_APPS'), 'Set ZENSHI_UPDATER_TEST_APPS to upstream apps')
     def test_real_bundles(self):
@@ -131,6 +146,64 @@ assert(text.includes('brew --repository local/zenshi-personal'));
                 with self.assertRaises(ValueError):
                     m.read_archive(corrupt)
 
+
+    def make_app(self, m, files, root):
+        app = Path(root) / 'Zenshi.app'
+        resources = app / 'Contents/Resources'
+        resources.mkdir(parents=True)
+        payload = b''.join(files.values())
+        offset = 0
+        entries = {}
+        for name, data in files.items():
+            entries[name] = {'size': len(data), 'offset': str(offset)}
+            offset += len(data)
+        tree = {'files': {}}
+        for name, entry in entries.items():
+            node = tree
+            parts = name.split('/')
+            for part in parts[:-1]:
+                node = node['files'].setdefault(part, {'files': {}})
+            node['files'][parts[-1]] = entry
+        archive, digest = m.encode_archive(tree, payload)
+        archive_path = resources / 'app.asar'
+        archive_path.write_bytes(archive)
+        (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({
+            'ElectronAsarIntegrity': {'Resources/app.asar': {'algorithm': 'SHA256', 'hash': digest}},
+        }))
+        return app, archive_path
+
+    def app_bytes(self, app):
+        return {path.relative_to(app): path.read_bytes() for path in app.rglob('*') if path.is_file()}
+
+    def test_incompatible_layout_exits_42_and_preserves_archive(self):
+        m = load()
+        with tempfile.TemporaryDirectory() as tmp:
+            app, archive = self.make_app(m, {'out/other.js': b'unchanged'}, tmp)
+            before = self.app_bytes(app)
+            result = subprocess.run(['/usr/bin/python3', str(SCRIPT), str(app)], capture_output=True)
+            self.assertEqual(result.returncode, 42, result.stderr.decode())
+            self.assertEqual(self.app_bytes(app), before)
+
+    def test_incompatible_js_exits_42_and_preserves_archive(self):
+        m = load()
+        for source in (b'not an updater', b'async downloadUpdate(){}async downloadUpdate(){}'):
+            with self.subTest(source=source), tempfile.TemporaryDirectory() as tmp:
+                app, archive = self.make_app(m, {'out/main/index.js': source}, tmp)
+                before = self.app_bytes(app)
+                result = subprocess.run(['/usr/bin/python3', str(SCRIPT), str(app)], capture_output=True)
+                self.assertEqual(result.returncode, 42, result.stderr.decode())
+                self.assertEqual(self.app_bytes(app), before)
+
+    def test_corrupt_archive_exits_non_42(self):
+        m = load()
+        with tempfile.TemporaryDirectory() as tmp:
+            app, archive = self.make_app(m, {'out/other.js': b'unchanged'}, tmp)
+            raw = bytearray(archive.read_bytes())
+            raw[16] ^= 1
+            archive.write_bytes(raw)
+            result = subprocess.run(['/usr/bin/python3', str(SCRIPT), str(app)], capture_output=True)
+            self.assertNotEqual(result.returncode, 42)
+            self.assertNotEqual(result.returncode, 0)
 
 if __name__ == '__main__':
     unittest.main()

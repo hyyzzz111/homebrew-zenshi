@@ -38,10 +38,40 @@ def validate(app, version):
     return root
 
 
+def write_mode(app, mode):
+    marker = app.parent / ".zenshi-install-mode"
+    with marker.open("x", encoding="utf-8") as stream:
+        stream.write(mode + "\n")
+
+
 def prepare(app, version):
     app = validate(Path(app), version)
+    marker = app.parent / ".zenshi-install-mode"
+    if marker.is_symlink() or (marker.exists() and not marker.is_file()):
+        raise ValueError("Unsafe install-mode marker")
+    if marker.exists():
+        marker.unlink()
+
+    requirement = "=anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate 1[field.1.2.840.113635.100.6.2.6] exists"
+    signature = subprocess.run(
+        [CODESIGN, "--verify", "--deep", "--strict", "--test-requirement", requirement, str(app)],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+    ).returncode
+    if signature not in (0, 1, 3):
+        command = [CODESIGN, "--verify", "--deep", "--strict", "--test-requirement", requirement, str(app)]
+        raise subprocess.CalledProcessError(signature, command)
+    upstream = signature == 0
+    if upstream:
+        write_mode(app, "upstream")
+        return "upstream"
+
     patcher = Path(__file__).resolve().with_name("patch-updater.py")
-    subprocess.run(["/usr/bin/python3", str(patcher), str(app)], check=True)
+    result = subprocess.run(["/usr/bin/python3", str(patcher), str(app)], check=False)
+    if result.returncode == 42:
+        write_mode(app, "manual")
+        return "manual"
+    if result.returncode != 0:
+        raise subprocess.CalledProcessError(result.returncode, result.args)
     validate(app, version)
 
     targets = set()
@@ -67,6 +97,8 @@ def prepare(app, version):
                 continue
         subprocess.run([CODESIGN, "--force", "--sign", "-", "--preserve-metadata=entitlements", str(target)], check=True)
     subprocess.run([CODESIGN, "--verify", "--deep", "--strict", str(app)], check=True)
+    write_mode(app, "patched")
+    return "patched"
 
 
 def main():
