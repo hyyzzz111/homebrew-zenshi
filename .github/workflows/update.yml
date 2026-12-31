@@ -1,0 +1,115 @@
+name: Update Zenshi CLI and Desktop
+
+on:
+  schedule:
+    - cron: '7,37 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: update-zenshi-formula
+  cancel-in-progress: false
+
+jobs:
+  update:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.detect.outputs.changed }}
+    steps:
+      - name: Check out default branch
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Validate and update formula and cask
+        run: |
+          ./scripts/update.sh --gh --verify-only-static
+          ./scripts/update.sh --gh --desktop
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Detect allowed changes
+        id: detect
+        shell: bash
+        run: |
+          set -euo pipefail
+          changed="$(git status --short --untracked-files=all)"
+          if [[ -z "$changed" ]]; then
+            echo 'changed=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          while IFS= read -r line; do
+            path="${line:3}"
+            if [[ "$path" != 'Formula/zenshi.rb' && "$path" != 'Casks/zenshi-desktop.rb' ]]; then
+              printf 'Unexpected working-tree changes:\n%s\n' "$changed" >&2
+              exit 1
+            fi
+          done <<< "$changed"
+          echo 'changed=true' >> "$GITHUB_OUTPUT"
+
+      - name: Upload updated formula and cask
+        if: steps.detect.outputs.changed == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: updated-formula-and-cask
+          path: |
+            Formula/zenshi.rb
+            Casks/zenshi-desktop.rb
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: update
+    if: needs.update.outputs.changed == 'true' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Check out default branch
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Download updated formula and cask
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: updated-formula-and-cask
+          path: candidate
+
+      - name: Commit formula and cask update
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f candidate/Formula/zenshi.rb
+          test -f candidate/Casks/zenshi-desktop.rb
+          cp candidate/Formula/zenshi.rb Formula/zenshi.rb
+          cp candidate/Casks/zenshi-desktop.rb Casks/zenshi-desktop.rb
+          git add -- Formula/zenshi.rb Casks/zenshi-desktop.rb
+          staged="$(git diff --cached --name-only)"
+          while IFS= read -r path; do
+            [[ -z "$path" ]] && continue
+            if [[ "$path" != 'Formula/zenshi.rb' && "$path" != 'Casks/zenshi-desktop.rb' ]]; then
+              printf 'Unexpected staged files:\n%s\n' "$staged" >&2
+              exit 1
+            fi
+          done <<< "$staged"
+          if git diff --cached --quiet; then
+            echo 'Formula and cask are unchanged; nothing to publish.'
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'Update Zenshi formula and cask'
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+          git -c "http.extraheader=AUTHORIZATION: basic $auth" push origin "HEAD:refs/heads/$DEFAULT_BRANCH"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
