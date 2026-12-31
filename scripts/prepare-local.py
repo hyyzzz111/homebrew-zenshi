@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""Patch and ad-hoc sign only the staged personal Homebrew app."""
+
+import os
+import plistlib
+import subprocess
+import sys
+from pathlib import Path
+
+
+CODESIGN = "/usr/bin/codesign"
+MACHO_MAGICS = {b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca", b"\xca\xfe\xba\xbf", b"\xbf\xba\xfe\xca"}
+
+
+def validate(app, version):
+    if app.is_symlink() or app.name != "Zenshi.app" or not app.is_dir():
+        raise ValueError("Expected a staged, non-symlink Zenshi.app directory")
+    root = app.resolve(strict=True)
+    for installed in (Path("/Applications"), Path.home() / "Applications", Path("/System"), Path("/Library")):
+        if root == installed or installed in root.parents:
+            raise ValueError("Refusing to modify an installed application")
+    for directory, dirs, files in os.walk(root, followlinks=False):
+        for name in dirs + files:
+            item = Path(directory) / name
+            if item.is_symlink():
+                try:
+                    item.resolve(strict=True).relative_to(root)
+                except (OSError, RuntimeError, ValueError) as error:
+                    raise ValueError("Unsafe app symlink: " + str(item)) from error
+    with (root / "Contents" / "Info.plist").open("rb") as stream:
+        info = plistlib.load(stream)
+    if info.get("CFBundleIdentifier") != "dev.zenshi.desktop":
+        raise ValueError("Unexpected app bundle identifier")
+    if info.get("CFBundleShortVersionString") != version:
+        raise ValueError("Unexpected app version")
+    if info.get("CFBundleExecutable") != "Zenshi" or not (root / "Contents" / "MacOS" / "Zenshi").is_file():
+        raise ValueError("Unexpected app executable")
+    return root
+
+
+def prepare(app, version):
+    app = validate(Path(app), version)
+    patcher = Path(__file__).resolve().with_name("patch-updater.py")
+    subprocess.run(["/usr/bin/python3", str(patcher), str(app)], check=True)
+    validate(app, version)
+
+    targets = set()
+    for directory, dirs, files in os.walk(app, followlinks=False):
+        parent = Path(directory)
+        for name in dirs:
+            item = parent / name
+            if not item.is_symlink() and item.suffix in {".app", ".framework", ".xpc", ".bundle"}:
+                targets.add(item)
+        for name in files:
+            item = parent / name
+            if item.is_symlink():
+                continue
+            with item.open("rb") as stream:
+                if stream.read(4) in MACHO_MAGICS:
+                    targets.add(item)
+
+    # Sign inside-out, without --deep: valid vendor signatures stay untouched.
+    for target in sorted(targets, key=lambda path: (-len(path.parts), str(path))) + [app]:
+        if target != app:
+            result = subprocess.run([CODESIGN, "--verify", "--strict", str(target)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            if result.returncode == 0:
+                continue
+        subprocess.run([CODESIGN, "--force", "--sign", "-", "--preserve-metadata=entitlements", str(target)], check=True)
+    subprocess.run([CODESIGN, "--verify", "--deep", "--strict", str(app)], check=True)
+
+
+def main():
+    if len(sys.argv) != 3:
+        raise SystemExit("Usage: prepare-local.py APP VERSION")
+    try:
+        prepare(sys.argv[1], sys.argv[2])
+    except (OSError, ValueError, subprocess.CalledProcessError, plistlib.InvalidFileException) as error:
+        raise SystemExit("Local app preparation failed: " + str(error)) from error
+
+
+if __name__ == "__main__":
+    main()
