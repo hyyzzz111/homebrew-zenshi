@@ -104,6 +104,31 @@ def validate_cli(raw, directory, verify_only_static=False):
         require(result.stdout == 'No CLI-installed plugins yet. Try: zenshi plugin discover\n',
                 'Unexpected plugin list output')
 
+
+def validate_desktop(raw, directory, version):
+    image = directory / 'Zenshi.dmg'
+    image.write_bytes(raw)
+    mount = directory / 'volume'
+    mount.mkdir()
+    subprocess.run(['hdiutil', 'attach', '-readonly', '-nobrowse', '-noautoopen', '-mountpoint', mount, image],
+                   check=True, timeout=90)
+    try:
+        app = mount / 'Zenshi.app'
+        require(app.is_dir() and not app.is_symlink(), 'Expected Zenshi.app in the DMG root')
+        subprocess.run(['codesign', '--verify', '--deep', '--strict', '--verbose=4', app], check=True, timeout=90)
+        requirement = ('=anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists '
+                       'and identifier "dev.zenshi.desktop"')
+        subprocess.run(['codesign', '--verify', '-R', requirement, app], check=True, timeout=30)
+        subprocess.run(['codesign', '--display', '--verbose=4', app], check=True, timeout=30)
+        actual = subprocess.check_output(['plutil', '-extract', 'CFBundleShortVersionString', 'raw',
+                                          app / 'Contents/Info.plist'], text=True, timeout=10).strip()
+        require(actual == version, 'Desktop app version does not match the release')
+        subprocess.run(['lipo', app / 'Contents/MacOS/Zenshi', '-verify_arch', 'arm64'], check=True, timeout=10)
+        subprocess.run(['spctl', '--assess', '--type', 'execute', '--verbose=4', app], check=True, timeout=120)
+    finally:
+        subprocess.run(['hdiutil', 'detach', mount], check=True, timeout=60)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--version', help='stable release version, with optional v prefix')
@@ -112,7 +137,9 @@ def main():
     parser.add_argument('--verify-only-static', action='store_true',
                         help='validate archive contents without executing the CLI entry point')
     parser.add_argument('--desktop', action='store_true', help='update the Apple Silicon desktop Cask only')
+    parser.add_argument('--check-new', action='store_true', help='print a new desktop version without downloading or writing')
     args = parser.parse_args()
+    require(not args.check_new or args.desktop, '--check-new requires --desktop')
     version = args.version
     if version is not None:
         version = version.removeprefix('v')
@@ -153,6 +180,9 @@ def main():
         metadata_only = args.desktop and previous is not None and version == previous[0]
         for asset_name in ((name,) if args.desktop else (name, name + '.sha256')):
             matches = [asset for asset in assets if isinstance(asset, dict) and asset.get('name') == asset_name]
+            if args.check_new and not matches:
+                print('No desktop DMG in this release; skipping desktop update', file=sys.stderr)
+                return
             require(len(matches) == 1, 'Expected exactly one asset: ' + asset_name)
             asset = matches[0]
             expected_url = DOWNLOAD + tag + '/' + asset_name
@@ -162,11 +192,17 @@ def main():
                     'Missing or invalid API SHA256 digest')
             if asset_name == name:
                 digest = api_digest[7:]
-            if metadata_only:
+            if metadata_only or args.check_new:
                 break
             raw = fetch(expected_url)
             require('sha256:' + hashlib.sha256(raw).hexdigest() == api_digest, 'API digest mismatch')
             downloaded.append(raw)
+        if previous and version == previous[0]:
+            require(digest == previous[1], 'Same-version asset drift; refusing to overwrite')
+        if args.check_new:
+            if not metadata_only:
+                print(version)
+            return
         if args.desktop:
             proof = ' (metadata only)' if metadata_only else ' and downloaded DMG'
         else:
@@ -174,13 +210,13 @@ def main():
             require(re.fullmatch(re.escape(digest) + r' [ *]' + re.escape(name) + r'\n?', checksum.decode('ascii')) is not None,
                     'Checksum file must exactly match the archive name and SHA256')
             proof = ' and checksum file'
-        if previous and version == previous[0]:
-            require(digest == previous[1], 'Same-version asset drift; refusing to overwrite')
         new = render(template, version, digest)
         with tempfile.TemporaryDirectory(prefix='zenshi-update-') as tmp:
             directory = Path(tmp)
             if not args.desktop:
                 validate_cli(raw, directory, args.verify_only_static)
+            elif not metadata_only:
+                validate_desktop(raw, directory, version)
             candidate = directory / formula.name
             candidate.write_text(new)
             subprocess.run(['ruby', '-c', str(candidate)], check=True, capture_output=True, timeout=10)

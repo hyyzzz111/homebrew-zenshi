@@ -12,7 +12,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  update:
+  cli:
     if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -27,14 +27,12 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
-      - name: Validate and update formula and cask
-        run: |
-          ./scripts/update.sh --gh --verify-only-static
-          ./scripts/update.sh --gh --desktop
+      - name: Validate CLI without executing it
+        run: ./scripts/update.sh --gh --verify-only-static
         env:
           GH_TOKEN: ${{ github.token }}
 
-      - name: Detect allowed changes
+      - name: Detect formula change
         id: detect
         shell: bash
         run: |
@@ -46,27 +44,73 @@ jobs:
           fi
           while IFS= read -r line; do
             path="${line:3}"
-            if [[ "$path" != 'Formula/zenshi.rb' && "$path" != 'Casks/zenshi-desktop.rb' ]]; then
+            if [[ "$path" != 'Formula/zenshi.rb' ]]; then
               printf 'Unexpected working-tree changes:\n%s\n' "$changed" >&2
               exit 1
             fi
           done <<< "$changed"
           echo 'changed=true' >> "$GITHUB_OUTPUT"
 
-      - name: Upload updated formula and cask
+      - name: Upload verified formula
         if: steps.detect.outputs.changed == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: updated-formula-and-cask
-          path: |
-            Formula/zenshi.rb
-            Casks/zenshi-desktop.rb
+          name: verified-formula
+          path: Formula/zenshi.rb
+          if-no-files-found: error
+          retention-days: 1
+
+  check-desktop:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check for a new desktop DMG
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(./scripts/update.sh --gh --desktop --check-new)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  desktop:
+    needs: check-desktop
+    if: needs.check-desktop.outputs.version != ''
+    runs-on: macos-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify DMG contents, Developer ID and Gatekeeper
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check-desktop.outputs.version }}
+        run: ./scripts/update.sh --gh --desktop --version "$VERSION"
+      - name: Upload verified cask
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: verified-cask
+          path: Casks/zenshi-desktop.rb
           if-no-files-found: error
           retention-days: 1
 
   publish:
-    needs: update
-    if: needs.update.outputs.changed == 'true' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    needs: [cli, desktop]
+    if: >-
+      !cancelled() && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      ((needs.cli.result == 'success' && needs.cli.outputs.changed == 'true') || needs.desktop.result == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -78,20 +122,30 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
-      - name: Download updated formula and cask
+      - name: Download verified formula
+        if: needs.cli.result == 'success' && needs.cli.outputs.changed == 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: updated-formula-and-cask
-          path: candidate
+          name: verified-formula
+          path: candidate/Formula
 
-      - name: Commit formula and cask update
+      - name: Download verified cask
+        if: needs.desktop.result == 'success'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: verified-cask
+          path: candidate/Casks
+
+      - name: Commit verified updates
         shell: bash
         run: |
           set -euo pipefail
-          test -f candidate/Formula/zenshi.rb
-          test -f candidate/Casks/zenshi-desktop.rb
-          cp candidate/Formula/zenshi.rb Formula/zenshi.rb
-          cp candidate/Casks/zenshi-desktop.rb Casks/zenshi-desktop.rb
+          if [[ "$PUBLISH_CLI" == true ]]; then
+            cp candidate/Formula/zenshi.rb Formula/zenshi.rb
+          fi
+          if [[ "$PUBLISH_DESKTOP" == true ]]; then
+            cp candidate/Casks/zenshi-desktop.rb Casks/zenshi-desktop.rb
+          fi
           git add -- Formula/zenshi.rb Casks/zenshi-desktop.rb
           staged="$(git diff --cached --name-only)"
           while IFS= read -r path; do
@@ -111,5 +165,7 @@ jobs:
           auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
           git -c "http.extraheader=AUTHORIZATION: basic $auth" push origin "HEAD:refs/heads/$DEFAULT_BRANCH"
         env:
+          PUBLISH_CLI: ${{ needs.cli.result == 'success' && needs.cli.outputs.changed == 'true' }}
+          PUBLISH_DESKTOP: ${{ needs.desktop.result == 'success' }}
           GH_TOKEN: ${{ github.token }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}

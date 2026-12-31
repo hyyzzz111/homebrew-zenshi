@@ -67,6 +67,22 @@ if (root/'gh-fail').exists():
 sys.stdout.buffer.write((root/'release.json').read_bytes())
 ''')
         gh.chmod(0o755)
+        for command in ('hdiutil', 'codesign', 'spctl', 'plutil', 'lipo'):
+            tool = self.bin / command
+            tool.write_text('''#!/bin/sh
+set -eu
+tool=${0##*/}
+echo "$tool $*" >> "$FIXTURE/checks"
+if [ "$tool $1" = "${FAIL_CHECK:-}" ] || [ "$tool $2" = "${FAIL_CHECK:-}" ]; then exit 1; fi
+case "$tool $1" in
+  'hdiutil attach')
+    while [ "$1" != '-mountpoint' ]; do shift; done
+    mkdir "$2/Zenshi.app" ;;
+  'hdiutil detach') rmdir "$2/Zenshi.app" ;;
+  'plutil -extract') echo "${APP_VERSION:-0.1.23}" ;;
+esac
+''')
+            tool.chmod(0o755)
         self.env = dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ['PATH'], FIXTURE=str(self.root))
         self.release()
 
@@ -114,6 +130,35 @@ sys.stdout.buffer.write((root/'release.json').read_bytes())
     def run_update(self, *args):
         return subprocess.run(['python3', '-B', str(self.root / 'scripts/update.sh'), *args], env=dict(self.env, ORIGINAL_HOME=os.environ.get('HOME', '')), capture_output=True, text=True)
 
+    def test_desktop_preflight_only_reports_new_dmg_without_download(self):
+        self.release('0.1.23')
+        for version, expected in [(None, ''), ('0.1.22', ''), ('0.1.23', '0.1.23')]:
+            if version:
+                self.desktop_release(version, None if expected else '05e754aadff0268ef777bf2de91f5a93477dfa8ff2031a59ae7333b1647a098b')
+            result = self.run_update('--gh', '--desktop', '--check-new')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), expected)
+            self.assertFalse((self.root / 'requests').exists())
+            self.assertFalse((self.root / 'checks').exists())
+        self.desktop_release('0.1.22', '0' * 64)
+        self.assertNotEqual(self.run_update('--gh', '--desktop', '--check-new').returncode, 0)
+
+    def test_desktop_verification_failure_preserves_cask(self):
+        self.desktop_release()
+        cask = self.root / 'Casks/zenshi-desktop.rb'
+        before = cask.read_bytes()
+        checks = self.root / 'checks'
+        for failure in ('hdiutil attach', 'codesign --deep', 'codesign -R', 'lipo -verify_arch',
+                        'spctl --assess', 'hdiutil detach', 'wrong version'):
+            with self.subTest(failure=failure):
+                checks.write_text('')
+                self.env['FAIL_CHECK'] = failure
+                self.env['APP_VERSION'] = '0.1.22' if failure == 'wrong version' else '0.1.23'
+                result = self.run_update('--gh', '--desktop')
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertEqual(cask.read_bytes(), before)
+                self.assertEqual(checks.read_text().count('hdiutil detach'), int(failure != 'hdiutil attach'))
+
     def test_desktop_upgrade_validates_download_and_dry_run(self):
         self.desktop_release()
         result = self.run_update('--gh', '--desktop', '--dry-run')
@@ -126,12 +171,18 @@ sys.stdout.buffer.write((root/'release.json').read_bytes())
         self.assertIn('version "0.1.23"', (self.root / 'Casks/zenshi-desktop.rb').read_text())
         asset_url = 'https://github.com/Zenshi-dev/zenshi/releases/download/v0.1.23/Zenshi-0.1.23-arm64.dmg'
         self.assertEqual((self.root / 'requests').read_text().splitlines(), [asset_url, asset_url])
+        checks = (self.root / 'checks').read_text()
+        for command in ('hdiutil attach -readonly -nobrowse -noautoopen', 'codesign --verify --deep --strict',
+                        'codesign --verify -R =anchor apple generic', '1.2.840.113635.100.6.1.13', 'dev.zenshi.desktop',
+                        'spctl --assess --type execute', 'hdiutil detach'):
+            self.assertEqual(checks.count(command), 2, checks)
 
     def test_desktop_same_version_checks_metadata_without_downloading(self):
         self.desktop_release('0.1.22', '05e754aadff0268ef777bf2de91f5a93477dfa8ff2031a59ae7333b1647a098b')
         result = self.run_update('--gh', '--desktop')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse((self.root / 'requests').exists())
+        self.assertFalse((self.root / 'checks').exists())
 
     def test_desktop_rejects_digest_mismatch_and_preserves_cask(self):
         self.desktop_release(digest='0' * 64)

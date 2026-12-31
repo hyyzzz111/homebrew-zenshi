@@ -11,7 +11,7 @@ brew install --formula hyyzzz111/zenshi/zenshi
 
 如果 Homebrew 要求授信，先检查 [Formula](Formula/zenshi.rb) 或 [Cask](Casks/zenshi-desktop.rb)，再按提示仅信任所选包。
 
-**桌面版 0.1.22 已禁用。** 官方 DMG 的 SHA-256 与发布记录一致，但其中的 `Zenshi.app` 未通过 `codesign --verify --deep --strict`。请勿绕过 macOS 安全检查。后续版本仍由 Actions 跟踪；它检查下载摘要，不验证 Apple 签名。确认上游修复后，Apple Silicon 用户可用 `brew install --cask hyyzzz111/zenshi/zenshi-desktop` 安装。
+**桌面版 0.1.22 已禁用。** 官方 DMG 的 SHA-256 与发布记录一致，但其中的 `Zenshi.app` 未通过 `codesign --verify --deep --strict`。请勿绕过 macOS 安全检查。新版通过下方检查并更新 Cask 后，Apple Silicon 用户可用 `brew install --cask hyyzzz111/zenshi/zenshi-desktop` 安装。
 
 更新时先运行 `brew update`，再按需运行 `brew upgrade --formula hyyzzz111/zenshi/zenshi` 或 `brew upgrade --cask hyyzzz111/zenshi/zenshi-desktop`。GitHub Actions 只更新 Tap，不会自动升级本机应用。以下 `local/zenshi` 示例用于本地开发，已添加公共 Tap 的用户无需再添加本地副本。
 
@@ -201,6 +201,8 @@ zenshi plugin list
 
 CI 的基础检查命令是 `python3 -B -m unittest discover -s tests` 和 `ruby -c Formula/zenshi.rb`。实际安装、新旧版切换和 CLI 运行必须另记环境及结果，不能由单测通过推断。需要联网的更新检查不等同于离线单测。
 
-[GitHub Actions](.github/workflows/update.yml) 计划在每小时第 7、37 分钟检查最新稳定版，也可在 Actions 页面手动运行。实际启动时间可能延后。只读任务运行 `./scripts/update.sh --gh --verify-only-static` 和 `./scripts/update.sh --gh --desktop`，不执行下载的 CLI 或桌面程序。桌面版同版本只核对发布元数据和已记录的 SHA-256，新版本下载 DMG 校验。用 `./scripts/update.sh --gh --desktop --dry-run` 可预览桌面版变更。
+[GitHub Actions](.github/workflows/update.yml) 计划在每小时第 7、37 分钟检查最新稳定版，也可手动运行。CLI 在 Linux 上运行 `./scripts/update.sh --gh --verify-only-static`。桌面版先用 `./scripts/update.sh --gh --desktop --check-new` 检查发布元数据：没有桌面 DMG 时跳过，同版本核对已记录的 SHA-256，只有新版输出版本号并触发 macOS 任务。
 
-两项校验均通过且确有变化时，单独的发布任务才使用 `contents: write`，只提交 `Formula/zenshi.rb` 和 `Casks/zenshi-desktop.rb` 中的变更到默认分支。任一校验失败都不会发布。
+在 macOS 上用 `./scripts/update.sh --gh --desktop --dry-run` 预览更新。新版 DMG 下载并通过 SHA-256 校验后，脚本只读挂载，检查 `Zenshi.app` 的严格签名、Developer ID Application 证书、`dev.zenshi.desktop` 标识、版本、arm64 架构和 Gatekeeper 结果，不启动应用。仅有临时签名不能通过。当前未固定发布者的 Team ID。
+
+只有发布任务持有 `contents: write`，仅提交校验成功的 `Formula/zenshi.rb` 或 `Casks/zenshi-desktop.rb` 到默认分支。桌面版验证失败时任务报错，保留原 Cask，不阻止已验证的 CLI 更新。反过来也一样。
