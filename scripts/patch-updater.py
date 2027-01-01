@@ -9,11 +9,11 @@ import plistlib
 import struct
 import sys
 
-TAP = os.environ.get('ZENSHI_HOMEBREW_TAP', 'local/zenshi-personal')
+TAP = os.environ.get('ZENSHI_HOMEBREW_TAP', 'hyyzzz111/zenshi')
 if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]*/[A-Za-z0-9][A-Za-z0-9_-]*', TAP):
-    raise ValueError('Invalid local Homebrew tap name')
-COMMAND = '/usr/bin/python3 "$(brew --repository ' + TAP + ')/scripts/update.sh" --desktop-local && HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_FROM_API=1 brew upgrade --cask zenshi-desktop-local'
-MESSAGE = '请先刷新本地 Cask，再通过 Homebrew 更新：' + COMMAND
+    raise ValueError('Invalid Homebrew tap name')
+COMMAND = '/usr/bin/python3 "$(brew --repository ' + TAP + ')/scripts/update.sh" --desktop && HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_FROM_API=1 brew upgrade --cask zenshi-desktop'
+MESSAGE = '请先刷新公开 Cask，再通过 Homebrew 更新：' + COMMAND
 ID = r'[A-Za-z_$][A-Za-z0-9_$]*'
 
 class UpdaterIncompatible(ValueError):
@@ -32,7 +32,7 @@ def patch_settings(source):
     pattern = r'(?P<lang>' + ID + r')\?`发现新版本 v\$\{(?P<state>' + ID + r')\.availableRelease\.version\}`:`v\$\{(?P=state)\.availableRelease\.version\} available`'
     def notice(m):
         version = m['state'] + '.availableRelease.version'
-        return '(' + m['lang'] + '?' + json.dumps('发现新版本 v', ensure_ascii=False) + '+' + version + '+' + json.dumps('，' + MESSAGE, ensure_ascii=False) + ':' + json.dumps('New version v') + '+' + version + '+' + json.dumps('. Refresh the local Cask, then update via Homebrew: ' + COMMAND) + ')'
+        return '(' + m['lang'] + '?' + json.dumps('发现新版本 v', ensure_ascii=False) + '+' + version + '+' + json.dumps('，' + MESSAGE, ensure_ascii=False) + ':' + json.dumps('New version v') + '+' + version + '+' + json.dumps('. Refresh the public Cask, then update via Homebrew: ' + COMMAND) + ')'
     source = substitute(source, pattern, notice)
     downloaded = r'(?P<lang>' + ID + r')\?`v\$\{(?P<state>' + ID + r')\.availableRelease\.version\} 已下载完成，可立即重启安装`:`v\$\{(?P=state)\.availableRelease\.version\} downloaded and ready to install`'
     if 'downloaded and ready to install' in source:

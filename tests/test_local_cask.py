@@ -72,6 +72,27 @@ class LocalCaskTests(unittest.TestCase):
     def test_modes_are_mutually_exclusive(self):
         self.assertNotEqual(self.run_update('--desktop', '--desktop-local').returncode, 0)
 
+    def test_public_cask_uses_zip_and_three_tier_hooks(self):
+        template = (ROOT / 'scripts/zenshi-desktop.rb.in').read_text()
+        cask = (ROOT / 'Casks/zenshi-desktop.rb').read_text()
+        self.assertEqual(cask, template.replace('@VERSION@', '0.1.43').replace('@SHA256@', '94ec9b57fea1f972f63fa9690a3adf9a4b672b4a07fdbc616a035eb2b2621848'))
+        for content in (template, cask):
+            self.assertIn('cask "zenshi-desktop"', content)
+            self.assertIn('Zenshi-#{version}-arm64-mac.zip', content)
+            self.assertNotIn('.dmg', content)
+            self.assertNotIn('disable!', content)
+            self.assertIn('auto_updates false', content)
+            self.assertIn('self.cask.tap.path.join("scripts/prepare-local.py")', content)
+            self.assertIn('self.cask.tap.path.join("scripts/local-notice.py")', content)
+            self.assertIn('preflight_steps do', content)
+            self.assertIn('postflight_steps do', content)
+            self.assertIn('args: [prepare_script, staged_app, release_version]', content)
+            self.assertIn('args: [local_notice_script, install_mode_marker, installed_app]', content)
+            self.assertIn('ENV.fetch("ZENSHI_HOMEBREW_TAP", self.cask.tap.name)', content)
+            self.assertIn('--desktop && HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_FROM_API=1 brew upgrade --cask zenshi-desktop', content)
+            self.assertNotIn('--desktop-local', content)
+            self.assertEqual(content.count('must_succeed: true'), 2)
+
     def test_cask_uses_tap_preflight_and_disables_auto_updates(self):
         cask = (ROOT / 'Casks/zenshi-desktop-local.rb').read_text()
         self.assertIn('auto_updates false', cask)
@@ -99,7 +120,8 @@ class LocalCaskTests(unittest.TestCase):
                 self.assertIn('未自动临时签名', result.stdout)
                 self.assertIn('是否签名由你决定', result.stdout)
                 self.assertIn('退出应用', result.stdout)
-                self.assertIn('应用内升级后', result.stdout)
+                self.assertIn('每次升级', result.stdout)
+                self.assertIn('重新执行上述签名和验证命令', result.stdout)
                 self.assertIn('/usr/bin/codesign --force --deep --sign - --preserve-metadata=entitlements', result.stdout)
                 self.assertIn('/usr/bin/codesign --verify --deep --strict', result.stdout)
                 self.assertNotIn('sudo ', result.stdout)
@@ -133,17 +155,22 @@ require "cask/cask_loader"
 root = Pathname.new(ARGV.fetch(0))
 tap = Tap.fetch("local/zenshi-personal")
 tap.define_singleton_method(:path) { root }
-c = Cask::CaskLoader.from_content((root/"Casks/zenshi-desktop-local.rb").read, tap: tap)
-raise "wrong version" unless c.version.to_s == "0.1.24"
-raise "auto updates enabled" unless c.auto_updates == false
-raise "wrong tap in caveats" unless c.caveats.include?("brew --repository local/zenshi-personal")
-steps = c.artifacts.find { |a| a.is_a?(Cask::Artifact::PreflightSteps) }.steps
-step = steps.fetch(0)
-raise "wrong command" unless step.fetch("command").fetch("path") == "/usr/bin/python3"
-raise "wrong prepare script" unless step.fetch("args").fetch(0) == (root/"scripts/prepare-local.py").to_s
-raise "wrong staged app" unless step.fetch("args").fetch(1).end_with?("/0.1.24/Zenshi.app")
-raise "wrong version argument" unless step.fetch("args").fetch(2) == "0.1.24"
-raise "failure ignored" if step["allow_failure"]
+[["zenshi-desktop-local", "0.1.24"], ["zenshi-desktop", "0.1.43"]].each do |token, version|
+  c = Cask::CaskLoader.from_content((root/"Casks/#{token}.rb").read, tap: tap)
+  raise "wrong version" unless c.version.to_s == version
+  raise "auto updates enabled" unless c.auto_updates == false
+  raise "wrong tap in caveats" unless c.caveats.include?("brew --repository local/zenshi-personal")
+  steps = c.artifacts.find { |a| a.is_a?(Cask::Artifact::PreflightSteps) }.steps
+  step = steps.fetch(0)
+  raise "wrong command" unless step.fetch("command").fetch("path") == "/usr/bin/python3"
+  raise "wrong prepare script" unless step.fetch("args").fetch(0) == (root/"scripts/prepare-local.py").to_s
+  raise "wrong staged app" unless step.fetch("args").fetch(1).end_with?("/#{version}/Zenshi.app")
+  raise "wrong version argument" unless step.fetch("args").fetch(2) == version
+  raise "failure ignored" if step["allow_failure"]
+  notice = c.artifacts.find { |a| a.is_a?(Cask::Artifact::PostflightSteps) }.steps.fetch(0)
+  raise "wrong notice script" unless notice.fetch("args").fetch(0) == (root/"scripts/local-notice.py").to_s
+  raise "notice failure ignored" if notice["allow_failure"]
+end
 '''
         result = subprocess.run(['brew', 'ruby', '-e', code, str(ROOT)], capture_output=True, text=True,
                                 env=dict(os.environ, HOMEBREW_NO_AUTO_UPDATE='1', HOMEBREW_NO_INSTALL_FROM_API='1'),

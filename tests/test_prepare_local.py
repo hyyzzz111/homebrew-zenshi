@@ -172,6 +172,24 @@ class PrepareLocalTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertIn("--test-requirement", calls[0])
 
+    def test_inner_codesign_command_error_stops_before_resigning(self):
+        module = load_script()
+        calls = []
+
+        def run(command, **kwargs):
+            calls.append(command)
+            if '--test-requirement' in command:
+                return subprocess.CompletedProcess(command, 1)
+            if '--verify' in command:
+                return subprocess.CompletedProcess(command, 2)
+            return subprocess.CompletedProcess(command, 0)
+
+        with patch.object(module.subprocess, 'run', side_effect=run):
+            with self.assertRaises(subprocess.CalledProcessError):
+                module.prepare(self.app, '0.1.24')
+        self.assertFalse(any('--sign' in command for command in calls))
+        self.assertFalse((self.app.parent / '.zenshi-install-mode').exists())
+
     def test_patch_42_marks_manual_without_signing_or_mutating_app(self):
         module = load_script()
         original = (self.contents / "MacOS" / "Zenshi").read_bytes()

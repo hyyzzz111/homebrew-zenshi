@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Patch and ad-hoc sign only the staged personal Homebrew app."""
+"""Prepare the staged Homebrew app without changing valid Developer ID builds."""
 
 import os
 import plistlib
@@ -95,6 +95,8 @@ def prepare(app, version):
             result = subprocess.run([CODESIGN, "--verify", "--strict", str(target)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
             if result.returncode == 0:
                 continue
+            if result.returncode not in (1, 3):
+                raise subprocess.CalledProcessError(result.returncode, result.args)
         subprocess.run([CODESIGN, "--force", "--sign", "-", "--preserve-metadata=entitlements", str(target)], check=True)
     subprocess.run([CODESIGN, "--verify", "--deep", "--strict", str(app)], check=True)
     write_mode(app, "patched")

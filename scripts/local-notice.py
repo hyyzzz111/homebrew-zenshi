@@ -14,14 +14,14 @@ def main(argv):
     if mode == 'upstream':
         print('保留了有效的 Apple Developer ID Application 签名；未修改签名。')
     elif mode == 'patched':
-        print('补丁已应用，应用已自动临时签名；后续请使用 Homebrew 更新。')
+        print('补丁已应用，应用已自动临时签名；后续请刷新公开 Cask，并使用 Homebrew 更新。')
     elif mode == 'manual':
         print('补丁未生效；应用未自动临时签名，是否签名由你决定。')
         print('如决定签名，请先退出应用，再执行：')
         quoted_app = shlex.quote(str(app))
         print('/usr/bin/codesign --force --deep --sign - --preserve-metadata=entitlements ' + quoted_app)
         print('/usr/bin/codesign --verify --deep --strict ' + quoted_app)
-        print('应用内升级后需要重新签名。')
+        print('每次升级（包括应用内升级）后，如仍需临时签名，请重新执行上述签名和验证命令。')
     else:
         raise ValueError('invalid install mode marker')
 

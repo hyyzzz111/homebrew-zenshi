@@ -3,13 +3,16 @@ import io
 import json
 import os
 from pathlib import Path
+import plistlib
 import shutil
 import runpy
 import subprocess
+import stat
 import tarfile
 import tempfile
 import unittest
 from unittest import mock
+import zipfile
 
 SOURCE = Path(__file__).resolve().parents[1] / 'scripts/update.sh'
 TEMPLATE = (SOURCE.parent / 'zenshi.rb.in').read_text()
@@ -24,6 +27,7 @@ class UpdateTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         (self.root / 'scripts').mkdir()
         (self.root / 'scripts/zenshi-desktop.rb.in').write_text(DESKTOP_TEMPLATE)
+        shutil.copyfile(SOURCE.parent / 'zenshi-desktop-local.rb.in', self.root / 'scripts/zenshi-desktop-local.rb.in')
         (self.root / 'Casks').mkdir()
         (self.root / 'Casks/zenshi-desktop.rb').write_text(DESKTOP_TEMPLATE.replace('@VERSION@', '0.1.22').replace(
             '@SHA256@', '05e754aadff0268ef777bf2de91f5a93477dfa8ff2031a59ae7333b1647a098b'))
@@ -115,22 +119,32 @@ esac
     def save_meta(self):
         (self.root / 'release.json').write_text(json.dumps(self.meta))
 
-    def desktop_release(self, version='0.1.23', digest=None):
-        name = f'Zenshi-{version}-arm64.dmg'
-        data = f'fixture DMG {version}'.encode()
-        actual = hashlib.sha256(data).hexdigest()
+    def desktop_release(self, version='0.1.23', digest=None, extra=None, plist_version=None, corrupt=False):
+        name = f'Zenshi-{version}-arm64-mac.zip'
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, 'w') as archive:
+            archive.writestr('Zenshi.app/Contents/Info.plist', plistlib.dumps({
+                'CFBundleShortVersionString': plist_version or version,
+                'CFBundleIdentifier': 'dev.zenshi.desktop', 'CFBundleExecutable': 'Zenshi'}))
+            archive.writestr('Zenshi.app/Contents/MacOS/Zenshi', b'fixture executable')
+            for member, content in (extra or []):
+                archive.writestr(member, content)
+        raw = data.getvalue()
+        if corrupt:
+            raw = raw.replace(b'fixture executable', b'broken! executable')
+        actual = hashlib.sha256(raw).hexdigest()
         declared = digest if digest is not None else actual
         self.meta = {'tag_name': f'v{version}', 'draft': False, 'prerelease': False, 'assets': [
             {'name': name, 'browser_download_url': f'https://github.com/Zenshi-dev/zenshi/releases/download/v{version}/{name}',
              'digest': 'sha256:' + declared}]}
-        (self.root / 'asset').write_bytes(data)
+        (self.root / 'asset').write_bytes(raw)
         self.save_meta()
 
 
     def run_update(self, *args):
         return subprocess.run(['python3', '-B', str(self.root / 'scripts/update.sh'), *args], env=dict(self.env, ORIGINAL_HOME=os.environ.get('HOME', '')), capture_output=True, text=True)
 
-    def test_desktop_preflight_only_reports_new_dmg_without_download(self):
+    def test_desktop_preflight_only_reports_new_zip_without_download(self):
         self.release('0.1.23')
         for version, expected in [(None, ''), ('0.1.22', ''), ('0.1.23', '0.1.23')]:
             if version:
@@ -143,21 +157,36 @@ esac
         self.desktop_release('0.1.22', '0' * 64)
         self.assertNotEqual(self.run_update('--gh', '--desktop', '--check-new').returncode, 0)
 
-    def test_desktop_verification_failure_preserves_cask(self):
-        self.desktop_release()
-        cask = self.root / 'Casks/zenshi-desktop.rb'
-        before = cask.read_bytes()
-        checks = self.root / 'checks'
-        for failure in ('hdiutil attach', 'codesign --deep', 'codesign -R', 'lipo -verify_arch',
-                        'spctl --assess', 'hdiutil detach', 'wrong version'):
-            with self.subTest(failure=failure):
-                checks.write_text('')
-                self.env['FAIL_CHECK'] = failure
-                self.env['APP_VERSION'] = '0.1.22' if failure == 'wrong version' else '0.1.23'
+    def test_desktop_invalid_zip_preserves_cask(self):
+        link = zipfile.ZipInfo('Zenshi.app/Contents/escape')
+        link.external_attr = (stat.S_IFLNK | 0o777) << 16
+        for kwargs in [
+            {'plist_version': '0.1.22'}, {'corrupt': True},
+            {'extra': [('../escape', b'bad')]}, {'extra': [('/absolute', b'bad')]},
+            {'extra': [('Zenshi.app/Contents/../escape', b'bad')]},
+            {'extra': [('Zenshi.app/Contents/escape\\\\file', b'bad')]},
+            {'extra': [(link, '../../../escape')]},
+        ]:
+            with self.subTest(kwargs=kwargs):
+                self.desktop_release(**kwargs)
+                cask = self.root / 'Casks/zenshi-desktop.rb'
+                before = cask.read_bytes()
                 result = self.run_update('--gh', '--desktop')
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertEqual(cask.read_bytes(), before)
-                self.assertEqual(checks.read_text().count('hdiutil detach'), int(failure != 'hdiutil attach'))
+
+    def test_desktop_rejects_escape_through_symlink_chain(self):
+        links = []
+        for name, target in [('Zenshi.app/Contents/root', '..'),
+                             ('Zenshi.app/Contents/escape', 'root/../outside')]:
+            link = zipfile.ZipInfo(name)
+            link.external_attr = (stat.S_IFLNK | 0o777) << 16
+            links.append((link, target))
+        self.desktop_release(extra=links)
+        before = (self.root / 'Casks/zenshi-desktop.rb').read_bytes()
+        result = self.run_update('--gh', '--desktop')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual((self.root / 'Casks/zenshi-desktop.rb').read_bytes(), before)
 
     def test_desktop_upgrade_validates_download_and_dry_run(self):
         self.desktop_release()
@@ -168,14 +197,14 @@ esac
         self.assertEqual((self.root / 'Casks/zenshi-desktop.rb').read_text().splitlines()[1], '  version "0.1.22"')
         result = self.run_update('--gh', '--desktop')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('version "0.1.23"', (self.root / 'Casks/zenshi-desktop.rb').read_text())
-        asset_url = 'https://github.com/Zenshi-dev/zenshi/releases/download/v0.1.23/Zenshi-0.1.23-arm64.dmg'
+        cask = (self.root / 'Casks/zenshi-desktop.rb').read_text()
+        self.assertIn('version "0.1.23"', cask)
+        self.assertIn('cask "zenshi-desktop"', cask)
+        self.assertIn('arm64-mac.zip', cask)
+        self.assertNotIn('disable!', cask)
+        asset_url = 'https://github.com/Zenshi-dev/zenshi/releases/download/v0.1.23/Zenshi-0.1.23-arm64-mac.zip'
         self.assertEqual((self.root / 'requests').read_text().splitlines(), [asset_url, asset_url])
-        checks = (self.root / 'checks').read_text()
-        for command in ('hdiutil attach -readonly -nobrowse -noautoopen', 'codesign --verify --deep --strict',
-                        'codesign --verify -R =anchor apple generic', '1.2.840.113635.100.6.1.13', 'dev.zenshi.desktop',
-                        'spctl --assess --type execute', 'hdiutil detach'):
-            self.assertEqual(checks.count(command), 2, checks)
+        self.assertFalse((self.root / 'checks').exists())
 
     def test_desktop_same_version_checks_metadata_without_downloading(self):
         self.desktop_release('0.1.22', '05e754aadff0268ef777bf2de91f5a93477dfa8ff2031a59ae7333b1647a098b')
@@ -194,7 +223,7 @@ esac
     def test_desktop_download_failure_does_not_write(self):
         self.desktop_release()
         before = (self.root / 'Casks/zenshi-desktop.rb').read_bytes()
-        (self.root / 'fail').write_text('22 Zenshi-0.1.23-arm64.dmg not found')
+        (self.root / 'fail').write_text('22 Zenshi-0.1.23-arm64-mac.zip not found')
         result = self.run_update('--gh', '--desktop')
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual((self.root / 'Casks/zenshi-desktop.rb').read_bytes(), before)
@@ -215,6 +244,33 @@ esac
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse((self.root / 'requests').exists())
         self.assertEqual((self.root / 'Casks/zenshi-desktop.rb').read_bytes(), before)
+
+    def test_desktop_accepts_safe_framework_symlink(self):
+        link = zipfile.ZipInfo('Zenshi.app/Contents/Frameworks/Current')
+        link.external_attr = (stat.S_IFLNK | 0o777) << 16
+        self.desktop_release(extra=[(link, 'Versions/A')])
+        result = self.run_update('--desktop')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_desktop_local_compatibility_uses_zip_and_local_template(self):
+        self.desktop_release()
+        result = self.run_update('--desktop-local')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        cask = (self.root / 'Casks/zenshi-desktop-local.rb').read_text()
+        self.assertIn('cask "zenshi-desktop-local"', cask)
+        self.assertIn('arm64-mac.zip', cask)
+        self.assertFalse((self.root / 'checks').exists())
+
+    def test_desktop_missing_zip_is_only_ignored_by_metadata_check(self):
+        self.desktop_release()
+        self.meta['assets'][0]['name'] = 'Zenshi-0.1.23-arm64.dmg'
+        self.save_meta()
+        result = self.run_update('--gh', '--desktop', '--check-new')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, '')
+        self.assertNotEqual(self.run_update('--gh', '--desktop').returncode, 0)
+        self.assertFalse((self.root / 'requests').exists())
+
     def test_create_idempotent_dry_run_and_upgrade(self):
         result = self.run_update('--version', 'v0.1.15', '--dry-run')
         self.assertEqual(result.returncode, 0, result.stderr)

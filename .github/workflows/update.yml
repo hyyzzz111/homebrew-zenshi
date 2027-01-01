@@ -1,4 +1,4 @@
-name: Update Zenshi CLI and Desktop
+name: Update Zenshi CLI and Public Desktop ZIP
 
 on:
   schedule:
@@ -73,7 +73,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Check for a new desktop DMG
+      - name: Check for a new desktop ZIP
         id: check
         env:
           GH_TOKEN: ${{ github.token }}
@@ -93,7 +93,11 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Verify DMG contents, Developer ID and Gatekeeper
+      # Validate ZIP paths, CRC, version and digest without executing the app.
+      # The public Cask keeps valid Developer ID builds unchanged; otherwise it
+      # patches and ad-hoc signs compatible builds. Patcher exit 42 installs the
+      # original with optional self-signing instructions; all other failures abort.
+      - name: Verify public desktop ZIP contents and version
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.check-desktop.outputs.version }}

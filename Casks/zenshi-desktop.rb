@@ -1,17 +1,43 @@
 cask "zenshi-desktop" do
-  version "0.1.22"
-  sha256 "05e754aadff0268ef777bf2de91f5a93477dfa8ff2031a59ae7333b1647a098b"
+  version "0.1.43"
+  sha256 "94ec9b57fea1f972f63fa9690a3adf9a4b672b4a07fdbc616a035eb2b2621848"
 
-  url "https://github.com/Zenshi-dev/zenshi/releases/download/v#{version}/Zenshi-#{version}-arm64.dmg"
+  url "https://github.com/Zenshi-dev/zenshi/releases/download/v#{version}/Zenshi-#{version}-arm64-mac.zip"
   name "Zenshi"
   desc "AI coding agent desktop app"
   homepage "https://github.com/Zenshi-dev/zenshi"
 
-  if version.to_s == "0.1.22"
-    disable! date: "2026-12-31", because: "fails strict macOS code signature verification"
+  depends_on arch: :arm64
+  conflicts_with cask: "zenshi-desktop-local"
+  auto_updates false
+
+  prepare_script = self.cask.tap.path.join("scripts/prepare-local.py")
+  staged_app = staged_path.join("Zenshi.app")
+  release_version = version.to_s
+  tap_name = ENV.fetch("ZENSHI_HOMEBREW_TAP", self.cask.tap.name)
+  preflight_steps do
+    run "/usr/bin/python3",
+        args: [prepare_script, staged_app, release_version],
+        env: { "ZENSHI_HOMEBREW_TAP" => tap_name },
+        must_succeed: true
   end
 
-  depends_on arch: :arm64
-
   app "Zenshi.app"
+  local_notice_script = self.cask.tap.path.join("scripts/local-notice.py")
+  install_mode_marker = staged_path.join(".zenshi-install-mode")
+  installed_app = self.cask.config.appdir.join("Zenshi.app")
+  postflight_steps do
+    run "/usr/bin/python3",
+        args: [local_notice_script, install_mode_marker, installed_app],
+        print_stdout: true,
+        must_succeed: true
+  end
+
+  caveats do
+    <<~EOS
+      The signature and patch result is printed after installation.
+      Refresh this tap's Cask before upgrading:
+        /usr/bin/python3 "$(brew --repository #{tap_name})/scripts/update.sh" --desktop && HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_FROM_API=1 brew upgrade --cask zenshi-desktop
+    EOS
+  end
 end

@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import stat
 import subprocess
 import sys
 import tarfile
@@ -109,39 +110,39 @@ def validate_cli(raw, directory, verify_only_static=False):
                 'Unexpected plugin list output')
 
 
-def validate_desktop(raw, directory, version):
-    image = directory / 'Zenshi.dmg'
-    image.write_bytes(raw)
-    mount = directory / 'volume'
-    mount.mkdir()
-    subprocess.run(['hdiutil', 'attach', '-readonly', '-nobrowse', '-noautoopen', '-mountpoint', mount, image],
-                   check=True, timeout=90)
-    try:
-        app = mount / 'Zenshi.app'
-        require(app.is_dir() and not app.is_symlink(), 'Expected Zenshi.app in the DMG root')
-        subprocess.run(['codesign', '--verify', '--deep', '--strict', '--verbose=4', app], check=True, timeout=90)
-        requirement = ('=anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists '
-                       'and identifier "dev.zenshi.desktop"')
-        subprocess.run(['codesign', '--verify', '-R', requirement, app], check=True, timeout=30)
-        subprocess.run(['codesign', '--display', '--verbose=4', app], check=True, timeout=30)
-        actual = subprocess.check_output(['plutil', '-extract', 'CFBundleShortVersionString', 'raw',
-                                          app / 'Contents/Info.plist'], text=True, timeout=10).strip()
-        require(actual == version, 'Desktop app version does not match the release')
-        subprocess.run(['lipo', app / 'Contents/MacOS/Zenshi', '-verify_arch', 'arm64'], check=True, timeout=10)
-        subprocess.run(['spctl', '--assess', '--type', 'execute', '--verbose=4', app], check=True, timeout=120)
-    finally:
-        subprocess.run(['hdiutil', 'detach', mount], check=True, timeout=60)
-
-
 def validate_local_desktop(raw, version):
     with zipfile.ZipFile(io.BytesIO(raw)) as archive:
-        names = archive.namelist()
+        names = [str(PurePosixPath(name)) for name in archive.namelist()]
         require(len(names) == len(set(names)), 'Duplicate ZIP archive path')
-        for name in names:
-            path = PurePosixPath(name)
-            require(not path.is_absolute() and '..' not in path.parts and '\\' not in name,
+        links = {}
+        for member in archive.infolist():
+            path = PurePosixPath(member.filename)
+            require(not path.is_absolute() and '..' not in path.parts and '\\' not in member.filename,
                     'Unsafe archive path')
             require(path.parts and path.parts[0] == 'Zenshi.app', 'Expected only Zenshi.app in ZIP root')
+            if stat.S_ISLNK(member.external_attr >> 16):
+                target = archive.read(member).decode('utf-8')
+                require(target and not target.startswith('/') and '\\' not in target and '\x00' not in target,
+                        'Unsafe ZIP symlink target')
+                links[str(path)] = target
+        for name in names:
+            pending, resolved, traversed = name.split('/'), [], 0
+            while pending:
+                part = pending.pop(0)
+                if part in ('', '.'):
+                    continue
+                if part == '..':
+                    require(len(resolved) > 1, 'Unsafe ZIP symlink target')
+                    resolved.pop()
+                    continue
+                resolved.append(part)
+                target = links.get('/'.join(resolved))
+                if target is not None:
+                    traversed += 1
+                    require(traversed <= 40, 'Too many ZIP symlink traversals')
+                    resolved.pop()
+                    pending = target.split('/') + pending
+            require(resolved and resolved[0] == 'Zenshi.app', 'Unsafe ZIP symlink target')
         require(archive.testzip() is None, 'Corrupt ZIP archive')
         info = plistlib.loads(archive.read('Zenshi.app/Contents/Info.plist'))
         require(info.get('CFBundleShortVersionString') == version, 'App version does not match the release')
@@ -194,10 +195,8 @@ def main():
         if previous:
             require(tuple(map(int, version.split('.'))) >= tuple(map(int, previous[0].split('.'))),
                     'Refusing a release downgrade')
-        if args.desktop_local:
+        if args.desktop or args.desktop_local:
             name = f'Zenshi-{version}-arm64-mac.zip'
-        elif args.desktop:
-            name = f'Zenshi-{version}-arm64.dmg'
         else:
             name = f'zenshi-sidecar-{version}.tar.gz'
         assets = release.get('assets')
@@ -207,8 +206,7 @@ def main():
         for asset_name in ((name,) if (args.desktop or args.desktop_local) else (name, name + '.sha256')):
             matches = [asset for asset in assets if isinstance(asset, dict) and asset.get('name') == asset_name]
             if args.check_new and not matches:
-                print('No matching desktop ZIP in this release; skipping desktop update' if args.desktop_local else
-                      'No desktop DMG in this release; skipping desktop update', file=sys.stderr)
+                print('No matching desktop ZIP in this release; skipping desktop update', file=sys.stderr)
                 return
             require(len(matches) == 1, 'Expected exactly one asset: ' + asset_name)
             asset = matches[0]
@@ -221,7 +219,7 @@ def main():
                 digest = api_digest[7:]
             if metadata_only or args.check_new:
                 break
-            raw = fetch(expected_url, timeout=900 if args.desktop_local else None)
+            raw = fetch(expected_url, timeout=900 if (args.desktop or args.desktop_local) else None)
             require('sha256:' + hashlib.sha256(raw).hexdigest() == api_digest, 'API digest mismatch')
             downloaded.append(raw)
         if previous and version == previous[0]:
@@ -231,7 +229,7 @@ def main():
                 print(version)
             return
         if args.desktop or args.desktop_local:
-            proof = ' (metadata only)' if metadata_only else (' and downloaded local ZIP' if args.desktop_local else ' and downloaded DMG')
+            proof = ' (metadata only)' if metadata_only else ' and downloaded ZIP'
         else:
             raw, checksum = downloaded
             require(re.fullmatch(re.escape(digest) + r' [ *]' + re.escape(name) + r'\n?', checksum.decode('ascii')) is not None,
@@ -243,10 +241,7 @@ def main():
             if not args.desktop and not args.desktop_local:
                 validate_cli(raw, directory, args.verify_only_static)
             elif not metadata_only:
-                if args.desktop_local:
-                    validate_local_desktop(raw, version)
-                else:
-                    validate_desktop(raw, directory, version)
+                validate_local_desktop(raw, version)
             candidate = directory / formula.name
             candidate.write_text(new)
             subprocess.run(['ruby', '-c', str(candidate)], check=True, capture_output=True, timeout=10)
