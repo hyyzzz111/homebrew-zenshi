@@ -573,6 +573,67 @@ console.log('No CLI-installed plugins yet. Try: zenshi plugin discover');''')
         self.assertEqual(self.run_update().returncode, 0)
         self.assertIn('https://api.github.com/repos/Zenshi-dev/zenshi/releases/latest', (self.root / 'requests').read_text())
 
+    def test_local_version_desktop_allows_downgrade_and_keeps_default_guard(self):
+        self.desktop_release('0.1.21')
+        guard = self.run_update('--gh', '--desktop', '--version', '0.1.21')
+        self.assertNotEqual(guard.returncode, 0)
+        self.assertIn('Refusing a release downgrade', guard.stderr)
+        self.assertIn('version "0.1.22"', (self.root / 'Casks/zenshi-desktop.rb').read_text())
+
+        result = self.run_update('--gh', '--desktop', '--local-version', '0.1.21')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        cask = (self.root / 'Casks/zenshi-desktop.rb').read_text()
+        self.assertIn('version "0.1.21"', cask)
+        self.assertNotEqual(result.stdout.find('Local install'), -1)
+
+    def test_local_version_writes_to_target_tap_dir_with_helper_scripts(self):
+        (self.root / 'scripts/prepare-local.py').write_text('# prepare fixture\n')
+        (self.root / 'scripts/local-notice.py').write_text('# notice fixture\n')
+        self.desktop_release('0.1.19')
+        target_tap = self.root / 'pin-tap'
+        (target_tap / 'Casks').mkdir(parents=True)
+        result = self.run_update('--gh', '--desktop', '--local-version', 'v0.1.19', '--tap-dir', str(target_tap))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        target_cask = target_tap / 'Casks/zenshi-desktop.rb'
+        self.assertTrue(target_cask.is_file())
+        self.assertIn('version "0.1.19"', target_cask.read_text())
+        self.assertEqual((target_tap / 'scripts/prepare-local.py').read_text(), '# prepare fixture\n')
+        self.assertTrue((target_tap / 'scripts/local-notice.py').is_file())
+        self.assertIn('version "0.1.22"', (self.root / 'Casks/zenshi-desktop.rb').read_text())
+
+    def test_local_version_formula_allows_downgrade_in_target_tap_dir(self):
+        self.release('0.1.15')
+        target_tap = self.root / 'formula-pin-tap'
+        (target_tap / 'Formula').mkdir(parents=True)
+        self.formula.write_text(TEMPLATE.replace('@VERSION@', '0.1.20').replace('@SHA256@', 'a' * 64))
+        result = self.run_update('--gh', '--local-version', '0.1.15', '--tap-dir', str(target_tap))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        target_formula = (target_tap / 'Formula/zenshi.rb').read_text()
+        self.assertIn('v0.1.15/', target_formula)
+        self.assertRegex(target_formula, r'sha256 "[0-9a-f]{64}"')
+        self.assertIn('v0.1.20/', self.formula.read_text())
+
+    def test_local_version_preserves_sha_check_and_rejects_bad_options(self):
+        self.desktop_release('0.1.20', digest='0' * 64)
+        bad_digest = self.run_update('--gh', '--desktop', '--local-version', '0.1.20')
+        self.assertNotEqual(bad_digest.returncode, 0)
+        self.assertIn('API digest mismatch', bad_digest.stderr)
+        self.assertIn('version "0.1.22"', (self.root / 'Casks/zenshi-desktop.rb').read_text())
+
+        target_tap = self.root / 'opt-tap'
+        target_tap.mkdir()
+        for args in (
+            ['--desktop', '--local-version', '0.1.20', '--check-new'],
+            ['--desktop', '--local-version', '0.1.20', '--force-refresh'],
+            ['--local-version', '0.1.20', '--verify-only-static'],
+            ['--local-version', '1.2'],
+            ['--local-version', '0.1.20', '--tap-dir', str(self.root / 'does-not-exist')],
+            ['--tap-dir', str(target_tap)],
+        ):
+            r = self.run_update(*args)
+            self.assertNotEqual(r.returncode, 0, f'should fail: {args}')
+        self.assertFalse((target_tap / 'Formula/zenshi.rb').exists())
+
 
 if __name__ == '__main__':
     unittest.main()

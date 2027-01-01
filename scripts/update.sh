@@ -159,16 +159,27 @@ def main():
     parser.add_argument('--force-refresh', action='store_true',
                         help='re-render the desktop Cask even when its version is unchanged')
     parser.add_argument('--check-new', action='store_true', help='print a new desktop version without downloading or writing')
+    parser.add_argument('--local-version', help='render a specific version for local rollback install (allows downgrade)')
+    parser.add_argument('--tap-dir', type=Path, help='target Tap root directory for --local-version (default: this repo)')
     args = parser.parse_args()
     require(not args.check_new or args.desktop, '--check-new requires --desktop')
     require(not args.force_refresh or args.desktop, '--force-refresh requires --desktop')
-    version = args.version
+    require(args.tap_dir is None or args.local_version is not None, '--tap-dir requires --local-version')
+    require(args.version is None or args.local_version is None, 'Pass either --version or --local-version, not both')
+    if args.local_version is not None:
+        require(not (args.check_new or args.force_refresh or args.verify_only_static),
+                '--local-version cannot combine with --check-new, --force-refresh or --verify-only-static')
+    version = args.local_version if args.local_version is not None else args.version
     if version is not None:
         version = version.removeprefix('v')
         require(re.fullmatch(VERSION, version) is not None, 'Expected a stable X.Y.Z version')
     root = Path(__file__).resolve().parents[1]
+    target_root = root
+    if args.local_version is not None and args.tap_dir is not None:
+        target_root = args.tap_dir.expanduser().resolve()
+        require(target_root.is_dir(), f'--tap-dir directory does not exist: {target_root}')
     path = 'Casks/zenshi-desktop.rb' if args.desktop else 'Formula/zenshi.rb'
-    formula = root / path
+    formula = target_root / path
     lock = (root / 'scripts' / (formula.name + '.in')).open()
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -192,7 +203,7 @@ def main():
         require(isinstance(tag, str) and re.fullmatch('v' + VERSION, tag) is not None, 'Invalid release tag')
         require(version is None or tag == 'v' + version, 'API returned a different release')
         version = tag[1:]
-        if previous:
+        if previous and args.local_version is None:
             require(tuple(map(int, version.split('.'))) >= tuple(map(int, previous[0].split('.'))),
                     'Refusing a release downgrade')
         if args.desktop:
@@ -202,7 +213,7 @@ def main():
         assets = release.get('assets')
         require(isinstance(assets, list), 'Missing assets')
         downloaded = []
-        metadata_only = args.desktop and previous is not None and version == previous[0]
+        metadata_only = False if args.local_version is not None else (args.desktop and previous is not None and version == previous[0])
         for asset_name in ((name,) if args.desktop else (name, name + '.sha256')):
             matches = [asset for asset in assets if isinstance(asset, dict) and asset.get('name') == asset_name]
             if args.check_new and not matches:
@@ -262,7 +273,7 @@ def main():
                 'Formula changed concurrently; refusing to overwrite')
         temp_name = None
         try:
-            formula.parent.mkdir(exist_ok=True)
+            formula.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.NamedTemporaryFile(mode='w', dir=formula.parent, prefix='.zenshi-', delete=False) as handle:
                 temp_name = handle.name
                 handle.write(new)
@@ -273,7 +284,28 @@ def main():
         finally:
             if temp_name and os.path.exists(temp_name):
                 os.unlink(temp_name)
+        if args.local_version is not None and args.desktop and target_root != root:
+            scripts_out = target_root / 'scripts'
+            scripts_out.mkdir(parents=True, exist_ok=True)
+            for helper in ('prepare-local.py', 'local-notice.py'):
+                src = root / 'scripts' / helper
+                if src.is_file():
+                    dst = scripts_out / helper
+                    dst.write_bytes(src.read_bytes())
+                    dst.chmod(src.stat().st_mode & 0o777)
         print(f'Updated {path} to {version}')
+        if args.local_version is not None:
+            if args.desktop:
+                print('Local install (Tap directory required for Cask helper scripts):')
+                print(f'  HOMEBREW_NO_AUTO_UPDATE=1 brew uninstall --cask zenshi-desktop && '
+                      f'HOMEBREW_NO_AUTO_UPDATE=1 brew install --cask {formula}')
+                print('Prevent brew upgrade from replacing this version:')
+                print('  brew pin --cask zenshi-desktop')
+            else:
+                print('Local install:')
+                print(f'  HOMEBREW_NO_AUTO_UPDATE=1 brew install {formula}')
+                print('Prevent brew upgrade from replacing this version:')
+                print('  brew pin zenshi')
     finally:
         lock.close()
 

@@ -154,6 +154,60 @@ zenshi plugin list
 
 分别记录命令退出码、`brew info` 的安装版本和真实 `plugin list` 输出。不要把 CLI 的 `--version` 输出当作发布版本或安装升级成功的证据。
 
+## 回退到上游历史版本（含被跳过的补丁版本）
+
+公共 Tap 的 `main` 永远只跟踪最新稳定版，不补齐所有跳过的补丁版本。这与 Homebrew 官方和多版本高星 Tap 的做法一致：`@版本` 多版本文件只留给上游仍在维护的版本线或发行通道（如 `beta`/`lts`），不按单个补丁号建文件（官方说明见 `https://docs.brew.sh/Versions`）。
+
+如果上游历史是 1 → 3（跳过了 2），想回到 2，Git 提交历史里没有 2 的配方，不能只靠 `git revert` 或 `brew extract`。只要上游 GitHub 还保留版本 2 的安装包，用 `--local-version` 在本机生成版本 2 的配方安装即可，远端 `main` 不受影响。
+
+### 桌面 Cask 本地回退（例如回到 0.1.43）
+
+```bash
+TAP_DIR="$(brew --repo hyyzzz111//zenshi)"
+# 先确认本地 Tap 工作区干净；在本地生成 0.1.43 的 Cask（写入该本地 Tap 的 Casks/zenshi-desktop.rb）
+git -C "$TAP_DIR" status --short
+./scripts/update.sh --gh --desktop --local-version 0.1.43 --tap-dir "$TAP_DIR"
+
+HOMEBREW_NO_AUTO_UPDATE=1 brew uninstall --cask zenshi-desktop
+HOMEBREW_NO_AUTO_UPDATE=1 brew install --cask "$TAP_DIR/Casks/zenshi-desktop.rb"
+brew pin --cask zenshi-desktop
+```
+
+注意：
+- 必须加 `HOMEBREW_NO_AUTO_UPDATE=1`，否则 `brew install` 可能先把 Tap 同步回远端 `main`。
+- Cask 文件路径必须位于某个 Tap 目录内（上面示例满足），因为 Cask 要通过 `self.cask.tap.path` 找到同 Tap 的 `scripts/prepare-local.py`；使用独立 `--tap-dir` 目录时脚本会自动带上这两个辅助脚本，需先提交该目录文件、把它注册为本地 Tap（`git init`、提交后用 `brew tap 用户名/本地名 路径`）并按 Homebrew 7 提示执行 `brew trust 用户名/本地名` 信任。
+- 同一个 App 路径（`Zenshi.app`）不能同时被两个版本占用，安装旧版前需要先卸载当前版本。`brew pin --cask` 防止后续 `brew upgrade` 把它升回新版。
+
+恢复公共 Tap 工作区并回到最新版：
+```bash
+git -C "$TAP_DIR" checkout -- Casks/zenshi-desktop.rb
+brew unpin --cask zenshi-desktop
+HOMEBREW_NO_AUTO_UPDATE=1 brew uninstall --cask zenshi-desktop
+HOMEBREW_NO_AUTO_UPDATE=1 brew install --cask hyyzzz111/zenshi/zenshi-desktop
+```
+
+### CLI Formula 本地回退
+
+不带 `--desktop` 时默认生成 `Formula/zenshi.rb`：
+```bash
+./scripts/update.sh --gh --local-version 0.1.39 --tap-dir /path/to/local/tap
+HOMEBREW_NO_AUTO_UPDATE=1 brew install /path/to/local/tap/Formula/zenshi.rb
+brew pin zenshi
+```
+
+`--local-version` 只放宽“拒绝低于当前发布版本”的检查和同版本只读元数据的捷径；下载、GitHub API `digest` SHA256 核对（CLI 另核对 `.sha256` 文件）、归档结构/版本校验、Ruby 语法检查和原子写入全部保留。它不能与 `--check-new`、`--force-refresh` 或 `--verify-only-static` 同用，也不要和 `--version` 混用。加 `--dry-run` 可只校验并打印差异而不写文件。
+
+数据目录不会随回退降级。回退前建议自行备份 `~/.zenshi` 和 `~/Library/Application Support/Zenshi`，旧版本不一定能读取新版写入的数据格式。
+
+### LTS 版本线 Cask（预留，当前全注释）
+
+`scripts/zenshi-desktop-lts.rb.example` 是预留给未来 LTS 维护线的版本化 Cask 模板（例如 `cask "zenshi-desktop@1"`），当前所有非空行都以 `#` 注释，不会被 Homebrew 加载。里面按官方惯例预写了：
+- `conflicts_with cask: "zenshi-desktop"`（与主包互斥，避免同时写入同一个 `Zenshi.app`）。
+- 只跟踪对应维护线的 `livecheck`（启用时需按真实 tag 实测 regex）。
+- 与主包一致的 `prepare-local.py` 安装钩子、`uninstall quit` 和不删除 `~/.zenshi` 用户记忆的 `zap`。
+
+等上游正式维护 LTS 分支后，按文件头注释复制为 `Casks/zenshi-desktop@<版本线>.rb`、去掉注释并填入该线最新版本和 SHA256，同时补对应测试后再发布。
+
 ## 卸载、重装与恢复
 
 卸载 CLI 后可重新安装。
