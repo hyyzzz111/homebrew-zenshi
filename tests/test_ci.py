@@ -34,6 +34,13 @@ class CiConfigTests(unittest.TestCase):
         self.assertIn('unittest discover -s tests', publish)
         self.assertLess(publish.index('unittest discover -s tests'), publish.index('push origin'))
 
+    def test_update_schedule_polls_every_fifteen_minutes_off_peak(self):
+        workflow = (ROOT / '.github/workflows/update.yml').read_text()
+        self.assertIn("- cron: '7-52/15 * * * *'", workflow)
+        self.assertIn('cancel-in-progress: false', workflow)
+        desktop = workflow.split('  desktop:\n', 1)[1].split('  publish:\n', 1)[0]
+        self.assertIn("needs.check-desktop.outputs.version != ''", desktop)
+
     def test_tests_pass_after_version_bump(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / 'tap'

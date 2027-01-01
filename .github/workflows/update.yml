@@ -2,7 +2,7 @@ name: Update Zenshi CLI and Public Desktop ZIP
 
 on:
   schedule:
-    - cron: '7,37 * * * *'
+    - cron: '7-52/15 * * * *'
   workflow_dispatch:
     inputs:
       version:
