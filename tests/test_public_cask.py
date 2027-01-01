@@ -63,6 +63,27 @@ class PublicCaskTests(unittest.TestCase):
             self.assertIn('~/Library/Caches/dev.zenshi.desktop', zap_block)
             self.assertNotIn('~/.zenshi', zap_block)
 
+    def test_lts_versioned_cask_template_is_comment_only_and_follows_conventions(self):
+        example = ROOT / 'scripts/zenshi-desktop-lts.rb.example'
+        self.assertTrue(example.is_file(), 'missing LTS reference template')
+        raw_lines = example.read_text().splitlines()
+        self.assertIn('LTS', '\n'.join(raw_lines))
+        for line in raw_lines:
+            if line.strip():
+                self.assertTrue(line.lstrip().startswith('#'), f'line must stay commented out: {line}')
+        # No active versioned Casks should be published while upstream has no LTS line.
+        active_casks = sorted(p.name for p in (ROOT / 'Casks').glob('*.rb'))
+        self.assertEqual(active_casks, ['zenshi-desktop.rb'])
+
+        body = '\n'.join(l.lstrip()[1:].lstrip() if l.lstrip().startswith('#') else '' for l in raw_lines)
+        self.assertIn('conflicts_with cask: "zenshi-desktop"', body)
+        self.assertIn('strategy :github_latest', body)
+        self.assertIn('uninstall quit: "dev.zenshi.desktop"', body)
+        self.assertIn('auto_updates false', body)
+        self.assertIn('zap trash: [', body)
+        zap_block = body.split('zap trash: [', 1)[1].split(']', 1)[0]
+        self.assertNotIn('~/.zenshi', zap_block)
+
     def test_postflight_notice_is_printed_and_quotes_installed_app_path(self):
         script = (ROOT / 'scripts/local-notice.py').resolve()
         staged = self.root / 'stage'
