@@ -5,15 +5,18 @@
 ## 从公共 Tap 安装
 
 ```sh
-brew tap hyyzzz111/zenshi
-brew install --formula hyyzzz111/zenshi/zenshi
+TAP_OWNER='hyyzzz111'
+TAP_REPOSITORY="homebrew-zenshi"
+TAP="${TAP_OWNER}/${TAP_REPOSITORY#homebrew-}"
+brew tap "$TAP"
+brew install --formula "$TAP/zenshi"
 ```
 
 如果 Homebrew 要求授信，先检查 [Formula](Formula/zenshi.rb) 或 [Cask](Casks/zenshi-desktop.rb)，再按提示仅信任所选包。
 
-**桌面版 0.1.22 已禁用。** 官方 DMG 的 SHA-256 与发布记录一致，但其中的 `Zenshi.app` 未通过 `codesign --verify --deep --strict`。请勿绕过 macOS 安全检查。新版通过下方检查并更新 Cask 后，Apple Silicon 用户可用 `brew install --cask hyyzzz111/zenshi/zenshi-desktop` 安装。
+公开 Cask 下载上游 arm64 ZIP，安装时检查签名：有效 Apple Developer ID 签名原样保留；否则补丁适配则自动打补丁并本地临签；补丁明确失效时原样安装并提示手动签名命令。Apple Silicon 用户可用 `brew install --cask "$TAP/zenshi-desktop"` 安装。
 
-更新时先运行 `brew update`，再按需运行 `brew upgrade --formula hyyzzz111/zenshi/zenshi` 或 `brew upgrade --cask hyyzzz111/zenshi/zenshi-desktop`。GitHub Actions 只更新 Tap，不会自动升级本机应用。以下 `local/zenshi` 示例用于本地开发，已添加公共 Tap 的用户无需再添加本地副本。
+更新时先运行 `brew update`，再按需运行 `brew upgrade --formula "$TAP/zenshi"` 或 `brew upgrade --cask "$TAP/zenshi-desktop"`。GitHub Actions 只更新 Tap，不会自动升级本机应用。以下 `local/zenshi` 示例用于本地开发，已添加公共 Tap 的用户无需再添加本地副本。
 
 公式下载官方 `zenshi-sidecar-X.Y.Z.tar.gz`，安装其中的 `cli/package.json` 和 `cli/dist/`，使用 Homebrew 的 Node.js 运行。上游要求 Node.js >= 22，无需 `npm install`。
 

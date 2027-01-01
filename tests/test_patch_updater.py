@@ -24,7 +24,8 @@ class PatchUpdaterTests(unittest.TestCase):
     def test_upgrade_command_defaults_to_public_cask_and_allows_tap_override(self):
         with patch.dict(os.environ, {}, clear=True):
             module = load()
-        self.assertEqual(module.TAP, 'hyyzzz111/zenshi')
+        self.assertEqual(module.TAP_REPOSITORY, 'homebrew-zenshi')
+        self.assertEqual(module.TAP, module.TAP_OWNER + '/' + module.TAP_REPOSITORY.removeprefix('homebrew-'))
         self.assertEqual(module.COMMAND, '/usr/bin/python3 "$(brew --repository hyyzzz111/zenshi)/scripts/update.sh" --desktop && HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_FROM_API=1 brew upgrade --cask hyyzzz111/zenshi/zenshi-desktop')
         with patch.dict(os.environ, {'ZENSHI_HOMEBREW_TAP': 'custom/tap'}):
             self.assertIn('brew --repository custom/tap', load().COMMAND)

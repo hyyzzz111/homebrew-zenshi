@@ -9,7 +9,10 @@ import plistlib
 import struct
 import sys
 
-TAP = os.environ.get('ZENSHI_HOMEBREW_TAP', 'hyyzzz111/zenshi')
+TAP_OWNER = 'hyyzzz111'
+TAP_REPOSITORY = 'homebrew-zenshi'
+DEFAULT_TAP = TAP_OWNER + '/' + TAP_REPOSITORY.removeprefix('homebrew-')
+TAP = os.environ.get('ZENSHI_HOMEBREW_TAP', DEFAULT_TAP)
 if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]*/[A-Za-z0-9][A-Za-z0-9_-]*', TAP):
     raise ValueError('Invalid Homebrew tap name')
 COMMAND = '/usr/bin/python3 "$(brew --repository ' + TAP + ')/scripts/update.sh" --desktop && HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_FROM_API=1 brew upgrade --cask ' + TAP + '/zenshi-desktop'

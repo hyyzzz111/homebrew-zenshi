@@ -8,13 +8,12 @@ cask "zenshi-desktop" do
   homepage "https://github.com/Zenshi-dev/zenshi"
 
   depends_on arch: :arm64
-  conflicts_with cask: "zenshi-desktop-local"
   auto_updates false
 
   prepare_script = self.cask.tap.path.join("scripts/prepare-local.py")
   staged_app = staged_path.join("Zenshi.app")
   release_version = version.to_s
-  tap_name = ENV.fetch("ZENSHI_HOMEBREW_TAP", self.cask.tap.name)
+  tap_name = self.cask.tap.name
   preflight_steps do
     run "/usr/bin/python3",
         args: [prepare_script, staged_app, release_version],
