@@ -1,4 +1,5 @@
 import os
+import re
 import runpy
 import shlex
 import shutil
@@ -27,7 +28,11 @@ class PublicCaskTests(unittest.TestCase):
     def test_public_cask_uses_zip_and_three_tier_hooks(self):
         template = (ROOT / 'scripts/zenshi-desktop.rb.in').read_text()
         cask = (ROOT / 'Casks/zenshi-desktop.rb').read_text()
-        self.assertEqual(cask, template.replace('@VERSION@', '0.1.43').replace('@SHA256@', '94ec9b57fea1f972f63fa9690a3adf9a4b672b4a07fdbc616a035eb2b2621848'))
+        self.assertIn('@VERSION@', template)
+        self.assertIn('@SHA256@', template)
+        match = re.fullmatch(r'cask "zenshi-desktop" do\n  version "([0-9]+\.[0-9]+\.[0-9]+)"\n  sha256 "([0-9a-f]{64})"\n.*', cask, flags=re.S)
+        self.assertIsNotNone(match)
+        self.assertEqual(cask, template.replace('@VERSION@', match.group(1)).replace('@SHA256@', match.group(2)))
         for content in (template, cask):
             self.assertIn('cask "zenshi-desktop"', content)
             self.assertIn('Zenshi-#{version}-arm64-mac.zip', content)
@@ -92,7 +97,7 @@ root = Pathname.new(ARGV.fetch(0))
 tap = Tap.fetch("hyyzzz111/zenshi")
 tap.define_singleton_method(:path) { root }
 c = Cask::CaskLoader.from_content((root/"Casks/zenshi-desktop.rb").read, tap: tap)
-raise "wrong version" unless c.version.to_s == "0.1.43"
+raise "bad version" unless c.version.to_s.match?(/^\d+\.\d+\.\d+$/)
 raise "auto updates enabled" unless c.auto_updates == false
 raise "wrong tap in caveats" unless c.caveats.include?("brew upgrade --cask #{c.tap.name}/zenshi-desktop")
 steps = c.artifacts.find { |a| a.is_a?(Cask::Artifact::PreflightSteps) }.steps

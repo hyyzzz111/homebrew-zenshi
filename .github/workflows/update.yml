@@ -133,8 +133,8 @@ jobs:
     if: >-
       !cancelled() && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
       ((needs.cli.result == 'success' && needs.cli.outputs.changed == 'true') || needs.desktop.result == 'success')
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+    runs-on: macos-latest
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
@@ -157,6 +157,9 @@ jobs:
         with:
           name: verified-cask
           path: candidate/Casks
+
+      - name: Run test suite on verified candidates before publishing
+        run: /usr/bin/python3 -B -m unittest discover -s tests -p 'test_*.py'
 
       - name: Commit verified updates
         shell: bash
