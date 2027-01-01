@@ -7,6 +7,11 @@ cask "zenshi-desktop" do
   desc "AI coding agent desktop app"
   homepage "https://github.com/Zenshi-dev/zenshi"
 
+  livecheck do
+    url :url
+    strategy :github_latest
+  end
+
   depends_on arch: :arm64
   auto_updates false
 
@@ -22,6 +27,19 @@ cask "zenshi-desktop" do
   end
 
   app "Zenshi.app"
+
+  uninstall quit: "dev.zenshi.desktop"
+
+  # Keep ~/.zenshi (USER.md/AGENTS.md/MEMORY.md) because it is shared user memory.
+  zap trash: [
+    "~/Library/Application Support/Zenshi",
+    "~/Library/Caches/Zenshi",
+    "~/Library/Caches/dev.zenshi.desktop",
+    "~/Library/Preferences/dev.zenshi.desktop.plist",
+    "~/Library/HTTPStorages/dev.zenshi.desktop",
+    "~/Library/WebKit/dev.zenshi.desktop",
+    "~/Library/Saved Application State/dev.zenshi.desktop.savedState",
+  ]
   local_notice_script = self.cask.tap.path.join("scripts/local-notice.py")
   install_mode_marker = staged_path.join(".zenshi-install-mode")
   installed_app = self.cask.config.appdir.join("Zenshi.app")

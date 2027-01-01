@@ -48,6 +48,21 @@ class PublicCaskTests(unittest.TestCase):
             self.assertNotIn('--desktop-local', content)
             self.assertEqual(content.count('must_succeed: true'), 2)
 
+    def test_livecheck_uninstall_and_safe_zap_stanzas(self):
+        template = (ROOT / 'scripts/zenshi-desktop.rb.in').read_text()
+        cask = (ROOT / 'Casks/zenshi-desktop.rb').read_text()
+        for content in (template, cask):
+            self.assertIn('livecheck do', content)
+            self.assertIn('strategy :github_latest', content)
+            livecheck_block = content.split('livecheck do', 1)[1].split('end', 1)[0]
+            self.assertNotIn('throttle', livecheck_block)
+            self.assertIn('uninstall quit: "dev.zenshi.desktop"', content)
+            zap_block = content.split('zap trash: [', 1)[1].split(']', 1)[0]
+            self.assertIn('~/Library/Application Support/Zenshi', zap_block)
+            self.assertIn('~/Library/Preferences/dev.zenshi.desktop.plist', zap_block)
+            self.assertIn('~/Library/Caches/dev.zenshi.desktop', zap_block)
+            self.assertNotIn('~/.zenshi', zap_block)
+
     def test_postflight_notice_is_printed_and_quotes_installed_app_path(self):
         script = (ROOT / 'scripts/local-notice.py').resolve()
         staged = self.root / 'stage'
@@ -108,6 +123,10 @@ raise "failure ignored" if step["allow_failure"]
 notice = c.artifacts.find { |a| a.is_a?(Cask::Artifact::PostflightSteps) }.steps.fetch(0)
 raise "wrong notice script" unless notice.fetch("args").fetch(0) == (root/"scripts/local-notice.py").to_s
 raise "notice failure ignored" if notice["allow_failure"]
+raise "livecheck strategy" unless c.livecheck.strategy.to_sym == :github_latest
+kinds = c.artifacts.map(&:class).map(&:name)
+raise "missing uninstall" unless kinds.include?("Cask::Artifact::Uninstall")
+raise "missing zap" unless kinds.include?("Cask::Artifact::Zap")
 '''
         result = subprocess.run(['brew', 'ruby', '-e', code, str(ROOT)], capture_output=True, text=True,
                                 env=dict(os.environ, HOMEBREW_NO_AUTO_UPDATE='1', HOMEBREW_NO_INSTALL_FROM_API='1'),
