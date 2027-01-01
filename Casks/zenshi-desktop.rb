@@ -1,6 +1,6 @@
 cask "zenshi-desktop" do
-  version "0.1.43"
-  sha256 "94ec9b57fea1f972f63fa9690a3adf9a4b672b4a07fdbc616a035eb2b2621848"
+  version "0.1.44"
+  sha256 "50a54e22dd843dd38b09dcb2d80ae79cf3de6fa7549ab4b4e1f5a76d47242fb7"
 
   url "https://github.com/Zenshi-dev/zenshi/releases/download/v#{version}/Zenshi-#{version}-arm64-mac.zip"
   name "Zenshi"
