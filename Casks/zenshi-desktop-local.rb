@@ -38,7 +38,7 @@ cask "zenshi-desktop-local" do
       Personal opt-in build. The installation result is printed after installation.
       Refresh this tap's local Cask before upgrading:
         /usr/bin/python3 "$(brew --repository #{self.cask.tap.name})/scripts/update.sh" --desktop-local
-        HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_FROM_API=1 brew upgrade --cask zenshi-desktop-local
+        HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_FROM_API=1 brew upgrade --cask #{self.cask.tap.name}/zenshi-desktop-local
     EOS
   end
 end

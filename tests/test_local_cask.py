@@ -89,7 +89,7 @@ class LocalCaskTests(unittest.TestCase):
             self.assertIn('args: [prepare_script, staged_app, release_version]', content)
             self.assertIn('args: [local_notice_script, install_mode_marker, installed_app]', content)
             self.assertIn('ENV.fetch("ZENSHI_HOMEBREW_TAP", self.cask.tap.name)', content)
-            self.assertIn('--desktop && HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_FROM_API=1 brew upgrade --cask zenshi-desktop', content)
+            self.assertIn('--desktop && HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_FROM_API=1 brew upgrade --cask #{tap_name}/zenshi-desktop', content)
             self.assertNotIn('--desktop-local', content)
             self.assertEqual(content.count('must_succeed: true'), 2)
 
@@ -100,7 +100,7 @@ class LocalCaskTests(unittest.TestCase):
         self.assertIn('self.cask.tap.path.join("scripts/prepare-local.py")', cask)
         self.assertIn('staged_path.join("Zenshi.app")', cask)
         self.assertIn('must_succeed: true', cask)
-        self.assertIn('brew upgrade --cask zenshi-desktop-local', cask)
+        self.assertIn('brew upgrade --cask #{self.cask.tap.name}/zenshi-desktop-local', cask)
         self.assertNotIn('In-app automatic updates are disabled', cask)
     def test_postflight_notice_is_always_printed_and_uses_installed_app_path(self):
         script = (ROOT / 'scripts/local-notice.py').resolve()

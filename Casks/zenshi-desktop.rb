@@ -37,7 +37,7 @@ cask "zenshi-desktop" do
     <<~EOS
       The signature and patch result is printed after installation.
       Refresh this tap's Cask before upgrading:
-        /usr/bin/python3 "$(brew --repository #{tap_name})/scripts/update.sh" --desktop && HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_FROM_API=1 brew upgrade --cask zenshi-desktop
+        /usr/bin/python3 "$(brew --repository #{tap_name})/scripts/update.sh" --desktop && HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_FROM_API=1 brew upgrade --cask #{tap_name}/zenshi-desktop
     EOS
   end
 end

@@ -25,7 +25,7 @@ class PatchUpdaterTests(unittest.TestCase):
         with patch.dict(os.environ, {}, clear=True):
             module = load()
         self.assertEqual(module.TAP, 'hyyzzz111/zenshi')
-        self.assertEqual(module.COMMAND, '/usr/bin/python3 "$(brew --repository hyyzzz111/zenshi)/scripts/update.sh" --desktop && HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_FROM_API=1 brew upgrade --cask zenshi-desktop')
+        self.assertEqual(module.COMMAND, '/usr/bin/python3 "$(brew --repository hyyzzz111/zenshi)/scripts/update.sh" --desktop && HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_FROM_API=1 brew upgrade --cask hyyzzz111/zenshi/zenshi-desktop')
         with patch.dict(os.environ, {'ZENSHI_HOMEBREW_TAP': 'custom/tap'}):
             self.assertIn('brew --repository custom/tap', load().COMMAND)
         with patch.dict(os.environ, {'ZENSHI_HOMEBREW_TAP': 'invalid;tap'}):
@@ -53,7 +53,7 @@ const Updater=class {setState(s){return this.state={...this.state,...s};}
 assert.equal((await u.downloadUpdate()).status,'available');
 u.state={...u.state,status:'downloaded',downloadedPath:'/tmp/old'};
 const r=await u.applyUpdateAndRestart();assert.equal(r.ok,false);assert.equal(r.restarting,false);
-assert(r.message.includes('brew upgrade --cask zenshi-desktop'));
+assert(r.message.includes('brew upgrade --cask hyyzzz111/zenshi/zenshi-desktop'));
 u.state={status:'idle'};assert.equal((await u.downloadUpdate()).status,'idle');
 })().catch(e=>{console.error(e);process.exit(1)});
 '''], check=True, timeout=10)
@@ -65,7 +65,7 @@ u.state={status:'idle'};assert.equal((await u.downloadUpdate()).status,'idle');
         subprocess.run(['node', '-e', '''
 const assert=require('assert');const next={availableRelease:{version:'7.8.9'}};
 for(const zh of [true,false]){const text=''' + result + ''';
-assert(text.includes('--desktop && HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_FROM_API=1 brew upgrade --cask zenshi-desktop'));
+assert(text.includes('--desktop && HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_FROM_API=1 brew upgrade --cask hyyzzz111/zenshi/zenshi-desktop'));
 assert(text.includes('brew --repository hyyzzz111/zenshi'));
 }
 '''], check=True, timeout=10)
@@ -134,19 +134,19 @@ assert(text.includes('brew --repository hyyzzz111/zenshi'));
                 chat = next(after[name].decode() for name in changed if '/chat-canvas-' in name)
                 self.assertIn('通过 Homebrew 更新 · 复制命令', chat)
                 self.assertIn('brew --repository hyyzzz111/zenshi', chat)
-                self.assertIn('HOMEBREW_NO_INSTALL_FROM_API=1 brew upgrade --cask zenshi-desktop', chat)
+                self.assertIn('HOMEBREW_NO_INSTALL_FROM_API=1 brew upgrade --cask hyyzzz111/zenshi/zenshi-desktop', chat)
                 self.assertIn('clipboard.writeText', chat)
                 for name in changed:
                     subprocess.run(['node', '--input-type=module', '--check'], input=after[name], check=True, timeout=10)
                 handlers = re.findall(r'onClick:\(\)=>\{void navigator\.clipboard\?\.writeText\(("(?:[^"\\]|\\.)*")\)\}', settings)
                 self.assertEqual(len(handlers), 4)
                 script = 'const assert=require("assert");let copied;const navigator={clipboard:{writeText:s=>copied=s}};'
-                script += '\n'.join('new Function("navigator",' + json.dumps('return () => navigator.clipboard?.writeText(' + h + ')') + ')(navigator)();assert(copied.includes("HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_FROM_API=1 brew upgrade --cask zenshi-desktop"));' for h in handlers)
+                script += '\n'.join('new Function("navigator",' + json.dumps('return () => navigator.clipboard?.writeText(' + h + ')') + ')(navigator)();assert(copied.includes("HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_FROM_API=1 brew upgrade --cask hyyzzz111/zenshi/zenshi-desktop"));' for h in handlers)
                 subprocess.run(['node', '-e', script], check=True, timeout=10)
                 for handler in ('onDownloadUpdate', 'onInstallUpdate'):
                     body = re.search(handler + r':\(\)=>\{(.*?)\}', index).group(1)
                     self.assertIn('navigator.clipboard?.writeText', body)
-                    subprocess.run(['node', '-e', 'const assert=require("assert");let copied;const navigator={clipboard:{writeText:s=>copied=s}};const click=()=>{' + body + '};click();assert(copied.includes("HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_FROM_API=1 brew upgrade --cask zenshi-desktop"));'], check=True, timeout=10)
+                    subprocess.run(['node', '-e', 'const assert=require("assert");let copied;const navigator={clipboard:{writeText:s=>copied=s}};const click=()=>{' + body + '};click();assert(copied.includes("HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_FROM_API=1 brew upgrade --cask hyyzzz111/zenshi/zenshi-desktop"));'], check=True, timeout=10)
                 info = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
                 self.assertEqual(info['ElectronAsarIntegrity']['Resources/app.asar']['hash'], m.header_hash(archive.read_bytes()))
                 raw = archive.read_bytes()
