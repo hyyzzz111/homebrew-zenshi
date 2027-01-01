@@ -1,8 +1,8 @@
 class Zenshi < Formula
   desc "AI coding agent for the terminal"
   homepage "https://github.com/Zenshi-dev/zenshi"
-  url "https://github.com/Zenshi-dev/zenshi/releases/download/v0.1.24/zenshi-sidecar-0.1.24.tar.gz"
-  sha256 "ea28806a744c5322fbe2e5d66be4bd979aea05d55953ea791660228231b477a8"
+  url "https://github.com/Zenshi-dev/zenshi/releases/download/v0.1.31/zenshi-sidecar-0.1.31.tar.gz"
+  sha256 "5eabcd09db2076f668fda18ca03e92d3ca206586faaa71fb1f6c4f20aab6f98e"
   license "Apache-2.0"
 
   livecheck do
