@@ -27,7 +27,6 @@ class UpdateTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         (self.root / 'scripts').mkdir()
         (self.root / 'scripts/zenshi-desktop.rb.in').write_text(DESKTOP_TEMPLATE)
-        shutil.copyfile(SOURCE.parent / 'zenshi-desktop-local.rb.in', self.root / 'scripts/zenshi-desktop-local.rb.in')
         (self.root / 'Casks').mkdir()
         (self.root / 'Casks/zenshi-desktop.rb').write_text(DESKTOP_TEMPLATE.replace('@VERSION@', '0.1.22').replace(
             '@SHA256@', '05e754aadff0268ef777bf2de91f5a93477dfa8ff2031a59ae7333b1647a098b'))
@@ -252,14 +251,29 @@ esac
         result = self.run_update('--desktop')
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_desktop_local_compatibility_uses_zip_and_local_template(self):
-        self.desktop_release()
-        result = self.run_update('--desktop-local')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        cask = (self.root / 'Casks/zenshi-desktop-local.rb').read_text()
-        self.assertIn('cask "zenshi-desktop-local"', cask)
-        self.assertIn('arm64-mac.zip', cask)
-        self.assertFalse((self.root / 'checks').exists())
+    def test_desktop_local_mode_is_removed(self):
+        self.assertNotEqual(self.run_update('--desktop-local').returncode, 0)
+        self.assertFalse((self.root / 'Casks/zenshi-desktop-local.rb').exists())
+
+    def test_force_refresh_requires_desktop(self):
+        self.assertNotEqual(self.run_update('--force-refresh').returncode, 0)
+
+    def test_force_refresh_emits_unchanged_version_for_manual_publish(self):
+        self.desktop_release('0.1.22', '05e754aadff0268ef777bf2de91f5a93477dfa8ff2031a59ae7333b1647a098b')
+        normal = self.run_update('--gh', '--desktop', '--check-new')
+        self.assertEqual(normal.returncode, 0, normal.stderr)
+        self.assertEqual(normal.stdout.strip(), '')
+        forced = self.run_update('--gh', '--desktop', '--check-new', '--force-refresh')
+        self.assertEqual(forced.returncode, 0, forced.stderr)
+        self.assertEqual(forced.stdout.strip(), '0.1.22')
+        self.assertFalse((self.root / 'requests').exists())
+
+    def test_workflow_exposes_manual_version_and_force_inputs(self):
+        workflow = (Path(__file__).resolve().parents[1] / '.github/workflows/update.yml').read_text()
+        dispatch = workflow.split('  workflow_dispatch:' + chr(10), 1)[1].split(chr(10) + 'permissions:', 1)[0]
+        self.assertIn('version:', dispatch)
+        self.assertIn('force:', dispatch)
+        self.assertIn('--force-refresh', workflow)
 
     def test_desktop_missing_zip_is_only_ignored_by_metadata_check(self):
         self.desktop_release()

@@ -156,18 +156,18 @@ def main():
     parser.add_argument('--verify-only-static', action='store_true',
                         help='validate archive contents without executing the CLI entry point')
     parser.add_argument('--desktop', action='store_true', help='update the Apple Silicon desktop Cask only')
-    parser.add_argument('--desktop-local', action='store_true',
-                        help='update the opt-in personal local-signing desktop Cask only')
+    parser.add_argument('--force-refresh', action='store_true',
+                        help='re-render the desktop Cask even when its version is unchanged')
     parser.add_argument('--check-new', action='store_true', help='print a new desktop version without downloading or writing')
     args = parser.parse_args()
-    require(not args.check_new or args.desktop or args.desktop_local, '--check-new requires a desktop mode')
-    require(not (args.desktop and args.desktop_local), '--desktop and --desktop-local are mutually exclusive')
+    require(not args.check_new or args.desktop, '--check-new requires --desktop')
+    require(not args.force_refresh or args.desktop, '--force-refresh requires --desktop')
     version = args.version
     if version is not None:
         version = version.removeprefix('v')
         require(re.fullmatch(VERSION, version) is not None, 'Expected a stable X.Y.Z version')
     root = Path(__file__).resolve().parents[1]
-    path = 'Casks/zenshi-desktop-local.rb' if args.desktop_local else ('Casks/zenshi-desktop.rb' if args.desktop else 'Formula/zenshi.rb')
+    path = 'Casks/zenshi-desktop.rb' if args.desktop else 'Formula/zenshi.rb'
     formula = root / path
     lock = (root / 'scripts' / (formula.name + '.in')).open()
     try:
@@ -195,15 +195,15 @@ def main():
         if previous:
             require(tuple(map(int, version.split('.'))) >= tuple(map(int, previous[0].split('.'))),
                     'Refusing a release downgrade')
-        if args.desktop or args.desktop_local:
+        if args.desktop:
             name = f'Zenshi-{version}-arm64-mac.zip'
         else:
             name = f'zenshi-sidecar-{version}.tar.gz'
         assets = release.get('assets')
         require(isinstance(assets, list), 'Missing assets')
         downloaded = []
-        metadata_only = (args.desktop or args.desktop_local) and previous is not None and version == previous[0]
-        for asset_name in ((name,) if (args.desktop or args.desktop_local) else (name, name + '.sha256')):
+        metadata_only = args.desktop and previous is not None and version == previous[0]
+        for asset_name in ((name,) if args.desktop else (name, name + '.sha256')):
             matches = [asset for asset in assets if isinstance(asset, dict) and asset.get('name') == asset_name]
             if args.check_new and not matches:
                 print('No matching desktop ZIP in this release; skipping desktop update', file=sys.stderr)
@@ -219,16 +219,16 @@ def main():
                 digest = api_digest[7:]
             if metadata_only or args.check_new:
                 break
-            raw = fetch(expected_url, timeout=900 if (args.desktop or args.desktop_local) else None)
+            raw = fetch(expected_url, timeout=900 if args.desktop else None)
             require('sha256:' + hashlib.sha256(raw).hexdigest() == api_digest, 'API digest mismatch')
             downloaded.append(raw)
         if previous and version == previous[0]:
             require(digest == previous[1], 'Same-version asset drift; refusing to overwrite')
         if args.check_new:
-            if not metadata_only:
+            if not metadata_only or args.force_refresh:
                 print(version)
             return
-        if args.desktop or args.desktop_local:
+        if args.desktop:
             proof = ' (metadata only)' if metadata_only else ' and downloaded ZIP'
         else:
             raw, checksum = downloaded
@@ -238,7 +238,7 @@ def main():
         new = render(template, version, digest)
         with tempfile.TemporaryDirectory(prefix='zenshi-update-') as tmp:
             directory = Path(tmp)
-            if not args.desktop and not args.desktop_local:
+            if not args.desktop:
                 validate_cli(raw, directory, args.verify_only_static)
             elif not metadata_only:
                 validate_local_desktop(raw, version)
