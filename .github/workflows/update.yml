@@ -1,8 +1,9 @@
 name: Update Zenshi CLI and Public Desktop ZIP
+run-name: ${{ github.event_name == 'workflow_dispatch' && inputs.version && format('Check Zenshi upstream v{0}', inputs.version) || 'Check Zenshi latest upstream release' }}
 
 on:
   schedule:
-    - cron: '7-52/15 * * * *'
+    - cron: '7 * * * *'
   workflow_dispatch:
     inputs:
       version:
@@ -186,7 +187,16 @@ jobs:
           fi
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git commit -m 'Update Zenshi formula and cask'
+          cli_ver="$(sed -n 's|.*releases/download/v\([^/]*\)/.*|\1|p' Formula/zenshi.rb)"
+          cask_ver="$(sed -n 's/^  version "\([^"]*\)"/\1/p' Casks/zenshi-desktop.rb)"
+          if [[ "$PUBLISH_CLI" == true && "$PUBLISH_DESKTOP" == true ]]; then
+            subject="Update Zenshi CLI to $cli_ver and desktop Cask to $cask_ver"
+          elif [[ "$PUBLISH_CLI" == true ]]; then
+            subject="Update Zenshi CLI to $cli_ver"
+          else
+            subject="Update Zenshi desktop Cask to $cask_ver"
+          fi
+          git commit -m "$subject"
           auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
           git -c "http.extraheader=AUTHORIZATION: basic $auth" push origin "HEAD:refs/heads/$DEFAULT_BRANCH"
         env:
